@@ -3,6 +3,7 @@ import { Body, Controller, Get, Param, Post } from '@nestjs/common';
 import { UpsertMockBalancesDto } from './dto/mock-balance.dto.js';
 import { MockHcmMutationDto } from './dto/mock-hcm-mutation.dto.js';
 import { MockHcmScenarioDto } from './dto/mock-hcm-scenario.dto.js';
+import { MockHcmWebhookSubscriptionDto } from './dto/mock-hcm-webhook-subscription.dto.js';
 import { MockHcmService } from './mock-hcm.service.js';
 
 @Controller()
@@ -18,12 +19,12 @@ export class MockHcmController {
   }
 
   @Post('hcm/time-off/deduct')
-  public deduct(@Body() body: MockHcmMutationDto) {
+  public async deduct(@Body() body: MockHcmMutationDto) {
     return this.mockHcmService.deduct(body);
   }
 
   @Post('hcm/time-off/restore')
-  public restore(@Body() body: MockHcmMutationDto) {
+  public async restore(@Body() body: MockHcmMutationDto) {
     return this.mockHcmService.restore(body);
   }
 
@@ -38,14 +39,19 @@ export class MockHcmController {
   }
 
   @Post('mock-hcm/admin/balances')
-  public upsertBalances(@Body() body: UpsertMockBalancesDto) {
+  public async upsertBalances(@Body() body: UpsertMockBalancesDto) {
     return {
-      items: this.mockHcmService.upsertBalances(body.balances),
+      items: await this.mockHcmService.upsertBalances(body.balances),
     };
   }
 
   @Post('mock-hcm/admin/scenario')
   public setScenario(@Body() body: MockHcmScenarioDto) {
     return this.mockHcmService.setScenario(body);
+  }
+
+  @Post('hcm/webhooks')
+  public createWebhookSubscription(@Body() body: MockHcmWebhookSubscriptionDto) {
+    return this.mockHcmService.createWebhookSubscription(body);
   }
 }

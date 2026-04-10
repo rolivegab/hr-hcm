@@ -78,6 +78,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         FOREIGN KEY (employee_id) REFERENCES employees(id),
         FOREIGN KEY (location_id) REFERENCES locations(id)
       );
+
+      CREATE TABLE IF NOT EXISTS hcm_webhook_subscriptions (
+        provider TEXT PRIMARY KEY,
+        subscription_id TEXT NOT NULL UNIQUE,
+        secret TEXT NOT NULL,
+        callback_url TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
   }
 }

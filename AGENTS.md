@@ -250,6 +250,13 @@ If HCM balance webhooks are used, each webhook payload must include a monotonic
 `sourceVersion` is newer than the currently stored version for the same
 `(employeeId, locationId)` scope. Older or duplicate versions must be ignored.
 
+### Webhook trust rule
+
+Webhook usage must follow a subscription model. ReadyOn creates the webhook subscription
+in HCM, HCM returns a subscription identifier and signing secret, and ReadyOn stores both.
+Incoming webhook requests must be authenticated with that secret before their payload is
+trusted. Do not assume a public webhook endpoint is safe without signature verification.
+
 ## Reconciliation Strategy
 
 Agents must document and implement a reconciliation strategy in which HCM is authoritative
@@ -281,6 +288,7 @@ The service must expose REST endpoints equivalent to the following:
 - `POST /time-off/:id/cancel`
 - `GET /balances`
 - `POST /balances/sync`
+- `POST /integrations/hcm/webhook-subscriptions`
 - `POST /webhooks/hcm/balances`
 
 The TRD must define request and response contracts for these endpoints, including:

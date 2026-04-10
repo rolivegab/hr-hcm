@@ -12,3 +12,10 @@ export interface MockHcmScenario {
   invalidResponseOperations: MockHcmOperation[];
   injectMalformedSnapshotRow: boolean;
 }
+
+export interface MockHcmWebhookSubscription {
+  subscriptionId: string;
+  callbackUrl: string;
+  secret: string;
+  eventTypes: string[];
+}

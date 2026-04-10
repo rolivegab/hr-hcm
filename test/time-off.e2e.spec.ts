@@ -17,7 +17,7 @@ describe('time-off lifecycle', () => {
     readyOn = await startReadyOnApp(mockHcm.baseUrl);
     employeeClient = asEmployee(readyOn.client, 'EMP-1');
 
-    mockHcm.service.upsertBalances([
+    await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-1',
         employeeName: 'Taylor Employee',
@@ -115,7 +115,7 @@ describe('time-off lifecycle', () => {
   });
 
   it('reconciles drift during create validation when HCM changed independently', async () => {
-    mockHcm.service.upsertBalances([
+    await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-1',
         employeeName: 'Taylor Employee',
@@ -180,7 +180,7 @@ describe('time-off lifecycle', () => {
 
     const requestId = createResponse.body.request.id as string;
 
-    mockHcm.service.upsertBalances([
+    await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-1',
         employeeName: 'Taylor Employee',
@@ -222,7 +222,7 @@ describe('time-off lifecycle', () => {
   });
 
   it('forbids operating on another employee request', async () => {
-    mockHcm.service.upsertBalances([
+    await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-2',
         employeeName: 'Morgan Employee',

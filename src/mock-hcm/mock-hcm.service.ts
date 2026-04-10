@@ -4,17 +4,25 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import type { HcmBalanceSnapshot } from '../shared/domain.js';
+import { signHcmWebhookPayload } from '../shared/hcm-webhook-signature.js';
 import { nowIso } from '../shared/time.js';
 import type { MockBalanceDto } from './dto/mock-balance.dto.js';
 import type { MockHcmMutationDto } from './dto/mock-hcm-mutation.dto.js';
 import type { MockHcmScenarioDto } from './dto/mock-hcm-scenario.dto.js';
-import type { MockHcmOperation, MockHcmScenario } from './mock-hcm.types.js';
+import type { MockHcmWebhookSubscriptionDto } from './dto/mock-hcm-webhook-subscription.dto.js';
+import type {
+  MockHcmOperation,
+  MockHcmScenario,
+  MockHcmWebhookSubscription,
+} from './mock-hcm.types.js';
 
 @Injectable()
 export class MockHcmService {
   private readonly balances = new Map<string, HcmBalanceSnapshot>();
+  private readonly subscriptions = new Map<string, MockHcmWebhookSubscription>();
   private sequence = 1;
   private scenario: MockHcmScenario = {
     unavailableOperations: [],
@@ -24,6 +32,7 @@ export class MockHcmService {
 
   public reset(): { ok: true } {
     this.balances.clear();
+    this.subscriptions.clear();
     this.sequence = 1;
     this.scenario = {
       unavailableOperations: [],
@@ -34,7 +43,7 @@ export class MockHcmService {
     return { ok: true };
   }
 
-  public upsertBalances(dto: MockBalanceDto[]): HcmBalanceSnapshot[] {
+  public async upsertBalances(dto: MockBalanceDto[]): Promise<HcmBalanceSnapshot[]> {
     const items = dto.map((item) => {
       const normalized: HcmBalanceSnapshot = {
         employeeId: item.employeeId,
@@ -50,6 +59,7 @@ export class MockHcmService {
       return normalized;
     });
 
+    await this.dispatchBalanceEvents(items);
     return items;
   }
 
@@ -75,7 +85,7 @@ export class MockHcmService {
     return this.requireBalance(employeeId, locationId);
   }
 
-  public deduct(dto: MockHcmMutationDto): unknown {
+  public async deduct(dto: MockHcmMutationDto): Promise<unknown> {
     this.ensureOperationAvailable('deduct');
     if (this.shouldReturnInvalidResponse('deduct')) {
       return { broken: true };
@@ -98,10 +108,11 @@ export class MockHcmService {
     };
 
     this.balances.set(this.key(dto.employeeId, dto.locationId), updated);
+    await this.dispatchBalanceEvents([updated]);
     return updated;
   }
 
-  public restore(dto: MockHcmMutationDto): unknown {
+  public async restore(dto: MockHcmMutationDto): Promise<unknown> {
     this.ensureOperationAvailable('restore');
     if (this.shouldReturnInvalidResponse('restore')) {
       return { broken: true };
@@ -116,6 +127,7 @@ export class MockHcmService {
     };
 
     this.balances.set(this.key(dto.employeeId, dto.locationId), updated);
+    await this.dispatchBalanceEvents([updated]);
     return updated;
   }
 
@@ -142,6 +154,26 @@ export class MockHcmService {
         locationId: 42,
       },
     ];
+  }
+
+  public createWebhookSubscription(
+    dto: MockHcmWebhookSubscriptionDto,
+  ): { subscriptionId: string; secret: string } {
+    const subscriptionId = randomUUID();
+    const secret = randomBytes(32).toString('hex');
+
+    this.subscriptions.set(subscriptionId, {
+      subscriptionId,
+      callbackUrl: dto.callbackUrl,
+      secret,
+      eventTypes: dto.eventTypes,
+    });
+
+    return { subscriptionId, secret };
+  }
+
+  public getSubscriptionSecret(subscriptionId: string): string | null {
+    return this.subscriptions.get(subscriptionId)?.secret ?? null;
   }
 
   private requireBalance(
@@ -179,5 +211,35 @@ export class MockHcmService {
 
   private key(employeeId: string, locationId: string): string {
     return `${employeeId}::${locationId}`;
+  }
+
+  private async dispatchBalanceEvents(
+    events: HcmBalanceSnapshot[],
+  ): Promise<void> {
+    if (events.length === 0 || this.subscriptions.size === 0) {
+      return;
+    }
+
+    const payload = JSON.stringify({ events });
+    const timestamp = nowIso();
+
+    for (const subscription of this.subscriptions.values()) {
+      const signature = signHcmWebhookPayload({
+        secret: subscription.secret,
+        timestamp,
+        rawBody: payload,
+      });
+
+      await fetch(subscription.callbackUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hcm-subscription-id': subscription.subscriptionId,
+          'x-hcm-timestamp': timestamp,
+          'x-hcm-signature': `sha256=${signature}`,
+        },
+        body: payload,
+      });
+    }
   }
 }

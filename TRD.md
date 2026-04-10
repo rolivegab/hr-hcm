@@ -19,10 +19,12 @@ perform login or token validation itself. Instead, it requires a trusted
 employee-level authorization.
 
 ReadyOn also accepts versioned HCM balance webhooks. These webhook endpoints are trusted
-system-to-system integration paths and are not protected by `X-Employee-Id`. To prevent
+system-to-system integration paths and are not protected by `X-Employee-Id`. Trust is
+established through an explicit subscription flow: ReadyOn creates the webhook
+subscription in HCM, HCM returns a subscription identifier and signing secret, ReadyOn
+stores both, and all later webhook deliveries must present a valid signature. To prevent
 out-of-order overwrites, webhook updates are only applied when their `sourceVersion` is
-newer than the currently stored HCM version for the same `(employeeId, locationId)`
-scope.
+newer than the currently stored HCM version for the same `(employeeId, locationId)` scope.
 
 ## 2. Goals
 
@@ -49,7 +51,9 @@ scope.
 - HCM client using HTTP `fetch`
 - Global request guard requiring `X-Employee-Id` on all ReadyOn endpoints
 - Employee-scoped authorization checks on request and balance operations
+- Outbound webhook subscription registration from ReadyOn to HCM
 - Public HCM webhook endpoint for near-real-time balance updates
+- Stored HCM subscription secret and identifier for webhook verification
 - Version-aware webhook application to reject stale or duplicate events
 
 ### Mock HCM service
@@ -156,9 +160,15 @@ mutated.
   - authorization: only balances for `X-Employee-Id` are returned
 - `POST /balances/sync`
   - authorization: reconciles and returns only balance rows for `X-Employee-Id`
+- `POST /integrations/hcm/webhook-subscriptions`
+  - authenticated ReadyOn endpoint that asks HCM to create a webhook subscription
+  - builds callback URL from the current ReadyOn origin
+  - stores returned `subscriptionId` and signing secret locally
 - `POST /webhooks/hcm/balances`
   - public system endpoint used by HCM
   - body: `events[]` of versioned balance updates
+  - headers: `X-HCM-Subscription-Id`, `X-HCM-Timestamp`, `X-HCM-Signature`
+  - authentication: signature must match the stored secret for the subscription
   - ordering rule: apply only when `sourceVersion` is newer than the stored version
 
 ### Mock HCM service
@@ -179,6 +189,7 @@ mutated.
 - Approval always attempts HCM deduction.
 - Approved cancellation always attempts HCM restoration.
 - HCM may also push balance changes to ReadyOn through versioned webhooks.
+- ReadyOn initiates webhook registration because HCM does not know ReadyOn instances in advance.
 
 ### Batch
 
@@ -227,6 +238,13 @@ mutated.
 - ReadyOn ignores stale or duplicate webhook events for a balance scope when the incoming
   version is not newer than the stored version.
 
+### Forged webhook delivery
+
+- ReadyOn requires a valid subscription identifier and HMAC signature on every webhook.
+- The signing secret is issued by HCM during webhook subscription creation and stored by
+  ReadyOn.
+- Unsigned or invalidly signed webhook requests are rejected.
+
 ### Missing identity header
 
 - ReadyOn returns `401` when `X-Employee-Id` is missing.
@@ -247,7 +265,9 @@ The test suite uses Vitest and covers:
 - HCM unavailability and invalid response behavior
 - missing `X-Employee-Id` handling
 - employee-scoped authorization enforcement
+- webhook subscription creation
 - public webhook ingestion
+- unsigned webhook rejection
 - stale webhook version rejection
 
 Coverage is generated with `vitest --coverage`.
@@ -275,6 +295,12 @@ state snapshot is the simpler and better fit.
 Rejected because webhooks can arrive late, duplicated, or out of order. Version-aware
 application gives the system a safe way to accept fast push updates without allowing older
 HCM events to overwrite newer local state.
+
+### Static pre-shared webhook secret without subscription
+
+Rejected because HCM should not need to know each ReadyOn instance ahead of time. A
+subscription flow allows ReadyOn to register its callback URL dynamically and receive a
+subscription-specific signing secret from HCM.
 
 ### Date conflict validation
 

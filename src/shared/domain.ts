@@ -67,6 +67,15 @@ export interface HcmBalanceWebhookResult {
   }>;
 }
 
+export interface HcmWebhookSubscriptionRecord {
+  provider: string;
+  subscriptionId: string;
+  secret: string;
+  callbackUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BalanceSyncResult {
   processed: number;
   updated: number;

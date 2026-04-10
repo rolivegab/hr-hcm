@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import type { HcmBalanceSnapshot } from '../shared/domain.js';
+import type { CreateHcmWebhookSubscriptionRequestDto } from './dto/create-hcm-webhook-subscription.dto.js';
 import { parseHcmBalanceSnapshot } from './hcm.parsers.js';
 import {
   HcmBusinessRuleError,
@@ -79,6 +80,34 @@ export class HcmClient {
     }
 
     return json;
+  }
+
+  public async createWebhookSubscription(
+    input: CreateHcmWebhookSubscriptionRequestDto,
+  ): Promise<{ subscriptionId: string; secret: string }> {
+    const response = await this.request('createWebhook', '/hcm/webhooks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+
+    const json = await this.parseJson(response, 'createWebhook');
+    if (!json || typeof json !== 'object') {
+      throw new HcmInvalidResponseError('createWebhook');
+    }
+
+    const candidate = json as Record<string, unknown>;
+    if (
+      typeof candidate.subscriptionId !== 'string' ||
+      typeof candidate.secret !== 'string'
+    ) {
+      throw new HcmInvalidResponseError('createWebhook');
+    }
+
+    return {
+      subscriptionId: candidate.subscriptionId,
+      secret: candidate.secret,
+    };
   }
 
   private async request(

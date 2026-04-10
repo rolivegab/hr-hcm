@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { signHcmWebhookPayload } from '../src/shared/hcm-webhook-signature.js';
 
 import {
   asEmployee,
@@ -23,7 +24,7 @@ describe('balances sync', () => {
   });
 
   it('imports authoritative balances from the HCM snapshot', async () => {
-    mockHcm.service.upsertBalances([
+    await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-1',
         employeeName: 'Taylor Employee',
@@ -52,7 +53,7 @@ describe('balances sync', () => {
   });
 
   it('survives a malformed row during batch sync and reports partial failure', async () => {
-    mockHcm.service.upsertBalances([
+    await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-1',
         employeeName: 'Taylor Employee',
@@ -84,7 +85,7 @@ describe('balances sync', () => {
   });
 
   it('forbids querying another employee balance scope', async () => {
-    mockHcm.service.upsertBalances([
+    await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-1',
         employeeName: 'Taylor Employee',
@@ -106,7 +107,7 @@ describe('balances sync', () => {
   });
 
   it('returns bad gateway when HCM returns a fully invalid snapshot response', async () => {
-    mockHcm.service.upsertBalances([
+    await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-1',
         employeeName: 'Taylor Employee',
@@ -124,8 +125,12 @@ describe('balances sync', () => {
     expect(response.body.message).toContain('snapshot');
   });
 
-  it('accepts public HCM webhook updates and applies newer versions', async () => {
-    mockHcm.service.upsertBalances([
+  it('subscribes to HCM webhooks and applies signed balance updates', async () => {
+    const subscriptionResponse = await employeeClient
+      .post('/integrations/hcm/webhook-subscriptions')
+      .expect(201);
+
+    await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-1',
         employeeName: 'Taylor Employee',
@@ -136,48 +141,14 @@ describe('balances sync', () => {
       },
     ]);
 
-    await employeeClient.post('/balances/sync').expect(201);
-
-    const webhookResponse = await readyOn.client
-      .post('/webhooks/hcm/balances')
-      .send({
-        events: [
-          {
-            employeeId: 'EMP-1',
-            employeeName: 'Taylor Employee',
-            locationId: 'LOC-1',
-            locationName: 'Recife',
-            balance: 6,
-            updatedAt: '2026-04-10T10:00:00.000Z',
-            sourceVersion: 2,
-          },
-        ],
-      })
-      .expect(201);
-
-    expect(webhookResponse.body.applied).toBe(1);
-    expect(webhookResponse.body.ignored).toBe(0);
-
     const balances = await employeeClient.get('/balances').expect(200);
-    expect(balances.body.items[0].balance).toBe(6);
-    expect(balances.body.items[0].sourceVersion).toBe(2);
+    expect(subscriptionResponse.body.subscriptionId).toBeTruthy();
+    expect(balances.body.items[0].balance).toBe(10);
+    expect(balances.body.items[0].sourceVersion).toBe(1);
   });
 
-  it('ignores stale webhook updates when an older version arrives later', async () => {
-    mockHcm.service.upsertBalances([
-      {
-        employeeId: 'EMP-1',
-        employeeName: 'Taylor Employee',
-        locationId: 'LOC-1',
-        locationName: 'Recife',
-        balance: 10,
-        sourceVersion: 2,
-      },
-    ]);
-
-    await employeeClient.post('/balances/sync').expect(201);
-
-    await readyOn.client
+  it('rejects unsigned webhook requests', async () => {
+    const response = await readyOn.client
       .post('/webhooks/hcm/balances')
       .send({
         events: [
@@ -188,27 +159,73 @@ describe('balances sync', () => {
             locationName: 'Recife',
             balance: 5,
             updatedAt: '2026-04-10T11:00:00.000Z',
-            sourceVersion: 3,
+            sourceVersion: 1,
           },
         ],
       })
+      .expect(401);
+
+    expect(response.body.message).toBe('X-HCM-Subscription-Id header is required.');
+  });
+
+  it('ignores stale signed webhook updates when an older version arrives later', async () => {
+    const subscriptionResponse = await employeeClient
+      .post('/integrations/hcm/webhook-subscriptions')
       .expect(201);
+
+    const subscriptionId = subscriptionResponse.body.subscriptionId as string;
+    const secret = mockHcm.service.getSubscriptionSecret(subscriptionId);
+
+    expect(secret).toBeTruthy();
+
+    await mockHcm.service.upsertBalances([
+      {
+        employeeId: 'EMP-1',
+        employeeName: 'Taylor Employee',
+        locationId: 'LOC-1',
+        locationName: 'Recife',
+        balance: 10,
+        sourceVersion: 2,
+      },
+    ]);
+
+    await mockHcm.service.upsertBalances([
+      {
+        employeeId: 'EMP-1',
+        employeeName: 'Taylor Employee',
+        locationId: 'LOC-1',
+        locationName: 'Recife',
+        balance: 5,
+        sourceVersion: 3,
+      },
+    ]);
+
+    const payload = JSON.stringify({
+      events: [
+        {
+          employeeId: 'EMP-1',
+          employeeName: 'Taylor Employee',
+          locationId: 'LOC-1',
+          locationName: 'Recife',
+          balance: 8,
+          updatedAt: '2026-04-10T09:00:00.000Z',
+          sourceVersion: 2,
+        },
+      ],
+    });
+    const timestamp = new Date().toISOString();
+    const signature = signHcmWebhookPayload({
+      secret: secret ?? '',
+      timestamp,
+      rawBody: payload,
+    });
 
     const staleWebhook = await readyOn.client
       .post('/webhooks/hcm/balances')
-      .send({
-        events: [
-          {
-            employeeId: 'EMP-1',
-            employeeName: 'Taylor Employee',
-            locationId: 'LOC-1',
-            locationName: 'Recife',
-            balance: 8,
-            updatedAt: '2026-04-10T09:00:00.000Z',
-            sourceVersion: 2,
-          },
-        ],
-      })
+      .set('X-HCM-Subscription-Id', subscriptionId)
+      .set('X-HCM-Timestamp', timestamp)
+      .set('X-HCM-Signature', `sha256=${signature}`)
+      .send(JSON.parse(payload))
       .expect(201);
 
     expect(staleWebhook.body.applied).toBe(0);

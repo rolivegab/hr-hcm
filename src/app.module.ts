@@ -5,8 +5,11 @@ import { BalancesService } from './balances/balances.service.js';
 import { type AppConfig, APP_CONFIG } from './config/app-config.js';
 import { BalancesRepository } from './database/balances.repository.js';
 import { DatabaseService } from './database/database.service.js';
+import { HcmWebhookSubscriptionsRepository } from './database/hcm-webhook-subscriptions.repository.js';
 import { TimeOffRequestsRepository } from './database/time-off-requests.repository.js';
 import { HcmClient } from './hcm/hcm.client.js';
+import { HcmIntegrationsController } from './hcm/hcm-integrations.controller.js';
+import { HcmSubscriptionsService } from './hcm/hcm-subscriptions.service.js';
 import { TimeOffController } from './time-off/time-off.controller.js';
 import { TimeOffService } from './time-off/time-off.service.js';
 import { HcmWebhooksController } from './webhooks/hcm-webhooks.controller.js';
@@ -16,13 +19,20 @@ export class AppModule {
   public static register(config: AppConfig): DynamicModule {
     return {
       module: AppModule,
-      controllers: [BalancesController, TimeOffController, HcmWebhooksController],
+      controllers: [
+        BalancesController,
+        TimeOffController,
+        HcmWebhooksController,
+        HcmIntegrationsController,
+      ],
       providers: [
         { provide: APP_CONFIG, useValue: config },
         DatabaseService,
         BalancesRepository,
+        HcmWebhookSubscriptionsRepository,
         TimeOffRequestsRepository,
         HcmClient,
+        HcmSubscriptionsService,
         BalancesService,
         TimeOffService,
       ],

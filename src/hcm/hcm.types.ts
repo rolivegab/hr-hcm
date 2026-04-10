@@ -1,6 +1,11 @@
 import type { HcmBalanceSnapshot } from '../shared/domain.js';
 
-export type HcmOperation = 'getBalance' | 'deduct' | 'restore' | 'snapshot';
+export type HcmOperation =
+  | 'getBalance'
+  | 'deduct'
+  | 'restore'
+  | 'snapshot'
+  | 'createWebhook';
 
 export class HcmUnavailableError extends Error {
   public constructor(

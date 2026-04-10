@@ -11,6 +11,7 @@ export async function createReadyOnApp(
 ): Promise<INestApplication> {
   const app = await NestFactory.create(AppModule.register(config), {
     logger: false,
+    rawBody: true,
   });
 
   app.useGlobalPipes(new ZodValidationPipe());
