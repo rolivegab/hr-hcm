@@ -153,6 +153,8 @@ function mapTimeOffRequestRow(row: TimeOffRequestRow): TimeOffRequestRecord {
 
 function normalizeRequestStatus(status: string): RequestStatus {
   switch (status) {
+    case RequestStatuses.PendingSync:
+      return RequestStatuses.PendingSync;
     case RequestStatuses.Approved:
       return RequestStatuses.Approved;
     case RequestStatuses.Rejected:

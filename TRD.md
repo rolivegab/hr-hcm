@@ -98,7 +98,7 @@ newer than the currently stored HCM version for the same `(employeeId, locationI
 - `employeeId`
 - `locationId`
 - `amount`
-- `status` with `PENDING`, `APPROVED`, `REJECTED`, `CANCELLED`
+- `status` with `PENDING`, `PENDING_SYNC`, `APPROVED`, `REJECTED`, `CANCELLED`
 - `deductedAt`
 - `lastError`
 - `createdWithHcmValidation`
@@ -123,15 +123,30 @@ All ReadyOn lifecycle operations require `X-User-Id` and `X-User-Roles`.
 - Does not deduct balance at creation time.
 - Creates the request in `PENDING`.
 
+Design note:
+
+- Create-time HCM validation is intentionally optional in this implementation.
+- The tradeoff is lower latency and higher create-path availability versus stronger
+  upfront authoritative confirmation.
+- The authoritative enforcement point remains approval, where HCM deduction is always
+  attempted.
+- This means create can still succeed against a stale local cache, but the design keeps
+  the employee request-creation flow lightweight and relies on later authoritative
+  approval-time enforcement.
+
 ### Approve request
 
-- Only `PENDING` requests are approvable.
+- `PENDING` requests are approvable.
+- `PENDING_SYNC` requests created by an earlier ambiguous approval failure are also
+  retryable through the same approval endpoint.
 - Requires the actor to have the `manager` role.
 - Repeated approval is treated as idempotent and does not double deduct.
 - Revalidates with HCM by attempting the authoritative deduction.
 - On success, deducts local balance and marks the request `APPROVED`.
 - On HCM rejection, local balance is reconciled to the authoritative HCM value when
   available.
+- On ambiguous HCM availability or response failures, the request moves to `PENDING_SYNC`
+  so operators can retry safely with the same request id.
 
 ### Reject request
 
@@ -144,6 +159,8 @@ All ReadyOn lifecycle operations require `X-User-Id` and `X-User-Roles`.
 
 - `PENDING` cancellation simply marks the request `CANCELLED`.
 - `APPROVED` cancellation restores balance in HCM and locally.
+- `PENDING_SYNC` requests created by an earlier ambiguous cancellation failure remain
+  retryable through the same cancellation endpoint.
 - Employee actors may cancel only their own requests.
 - Manager actors may cancel any request.
 - Repeated cancellation is idempotent.
@@ -198,6 +215,9 @@ All ReadyOn lifecycle operations require `X-User-Id` and `X-User-Roles`.
 - Create may optionally validate against HCM.
 - Approval always attempts HCM deduction.
 - Approved cancellation always attempts HCM restoration.
+- ReadyOn sends its UUID request id on approval and cancellation.
+- HCM treats `operation + requestId` as an idempotency key and retains successful
+  mutation records for 72 hours to absorb retries safely.
 - HCM may also push balance changes to ReadyOn through versioned webhooks.
 - ReadyOn initiates webhook registration because HCM does not know ReadyOn instances in advance.
 
@@ -224,12 +244,24 @@ All ReadyOn lifecycle operations require `X-User-Id` and `X-User-Roles`.
 
 - Real-time mutations fail with `503`.
 - Local balance is left unchanged.
-- The request keeps its previous business state and records the error message.
+- The request moves to `PENDING_SYNC` and records the error message for side-effecting
+  approval or approved-cancellation writes.
+- Pre-commit failures are therefore explicit and retryable instead of remaining ordinary
+  `PENDING` requests.
 
 ### HCM invalid response
 
 - The service returns `502`.
 - No local balance mutation is performed.
+- For approval and approved-cancellation writes, ReadyOn performs a best-effort
+  read-after-write balance fetch before returning `502`.
+- If that follow-up read succeeds, ReadyOn reconciles its local balance cache to the
+  authoritative HCM balance even though the request workflow outcome remains unresolved.
+- The request also moves to `PENDING_SYNC` so the manager or employee can retry the same
+  business operation safely.
+- Retried approval or cancellation calls reuse the same ReadyOn request id so HCM can
+  replay the prior successful mutation instead of applying it twice when the earlier
+  response was lost or malformed.
 
 ### HCM rejects insufficient balance
 
@@ -294,6 +326,14 @@ Rejected for this take-home because it complicates reservation semantics and mak
 less distinct. Deducting on approval keeps the workflow easier to reason about while still
 meeting the prompt.
 
+### Always validate create requests with HCM
+
+Rejected as the default policy for this take-home. The implementation keeps create-time
+HCM validation optional because create is treated as workflow capture, not the final
+authoritative balance mutation. This reduces dependency on HCM availability and latency
+for every employee request, while still allowing stricter validation through the
+`validateWithHcm` flag and enforcing authority at approval time.
+
 ### Trust HCM only
 
 Rejected because the prompt explicitly says HCM validation may not be guaranteed. Local
@@ -316,6 +356,19 @@ Rejected because HCM should not need to know each ReadyOn instance ahead of time
 subscription flow allows ReadyOn to register its callback URL dynamically and receive a
 subscription-specific signing secret from HCM.
 
+### Non-idempotent HCM write operations
+
+Rejected because ambiguous network failures can make ReadyOn retry a write whose remote
+side effect already happened. The implementation now uses the ReadyOn request UUID as the
+HCM idempotency key, scoped by mutation type, with a 72-hour retention window in HCM.
+
+### Automatic internal retry loops for HCM write failures
+
+Rejected for this take-home to avoid hiding long-running retry behavior inside a
+synchronous request/response path. Instead, the service uses explicit `PENDING_SYNC`
+status plus idempotent retry semantics so a manager or employee can retry the same
+business action safely after the failure is surfaced.
+
 ### Separate employee and manager identity headers
 
 Rejected because identity and roles scale better than maintaining multiple principal
@@ -326,6 +379,20 @@ multiple roles and keeps authorization policy separate from identity representat
 
 Rejected as out of scope because the prompt never requires overlap validation and the main
 problem being tested is balance consistency.
+
+### Exhaustive malformed batch-row diagnostics
+
+Rejected as a deeper robustness enhancement rather than a core take-home requirement. The
+service handles malformed HCM responses at the request-contract level and reports partial
+batch failures for rows that survive employee-scoped processing, but it does not attempt
+full forensic reporting for every possible corrupt snapshot row shape.
+
+### Independent verification of whether HCM itself is "correct"
+
+Rejected because ReadyOn has no second source of truth for balances. The service can
+defend itself against stale, unavailable, malformed, or contradictory HCM behavior, but
+it cannot prove the absolute correctness of HCM balance values beyond reconciliation and
+defensive validation patterns.
 
 ### Trust client-supplied identity headers directly
 

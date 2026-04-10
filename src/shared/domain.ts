@@ -1,5 +1,6 @@
 export const RequestStatuses = {
   Pending: 'PENDING',
+  PendingSync: 'PENDING_SYNC',
   Approved: 'APPROVED',
   Rejected: 'REJECTED',
   Cancelled: 'CANCELLED',

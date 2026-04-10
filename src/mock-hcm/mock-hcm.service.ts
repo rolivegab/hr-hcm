@@ -14,29 +14,36 @@ import type { MockHcmMutationDto } from './dto/mock-hcm-mutation.dto.js';
 import type { MockHcmScenarioDto } from './dto/mock-hcm-scenario.dto.js';
 import type { MockHcmWebhookSubscriptionDto } from './dto/mock-hcm-webhook-subscription.dto.js';
 import type {
+  MockHcmRecordedMutation,
   MockHcmOperation,
   MockHcmScenario,
+  MockHcmMutationOperation,
   MockHcmWebhookSubscription,
 } from './mock-hcm.types.js';
+import { MOCK_HCM_IDEMPOTENCY_RETENTION_MS } from './mock-hcm.types.js';
 
 @Injectable()
 export class MockHcmService {
   private readonly balances = new Map<string, HcmBalanceSnapshot>();
+  private readonly recordedMutations = new Map<string, MockHcmRecordedMutation>();
   private readonly subscriptions = new Map<string, MockHcmWebhookSubscription>();
   private sequence = 1;
   private scenario: MockHcmScenario = {
     unavailableOperations: [],
     invalidResponseOperations: [],
+    postCommitInvalidResponseOperations: [],
     injectMalformedSnapshotRow: false,
   };
 
   public reset(): { ok: true } {
     this.balances.clear();
+    this.recordedMutations.clear();
     this.subscriptions.clear();
     this.sequence = 1;
     this.scenario = {
       unavailableOperations: [],
       invalidResponseOperations: [],
+      postCommitInvalidResponseOperations: [],
       injectMalformedSnapshotRow: false,
     };
 
@@ -69,6 +76,9 @@ export class MockHcmService {
         dto.unavailableOperations ?? this.scenario.unavailableOperations,
       invalidResponseOperations:
         dto.invalidResponseOperations ?? this.scenario.invalidResponseOperations,
+      postCommitInvalidResponseOperations:
+        dto.postCommitInvalidResponseOperations ??
+        this.scenario.postCommitInvalidResponseOperations,
       injectMalformedSnapshotRow:
         dto.injectMalformedSnapshotRow ?? this.scenario.injectMalformedSnapshotRow,
     };
@@ -87,6 +97,11 @@ export class MockHcmService {
 
   public async deduct(dto: MockHcmMutationDto): Promise<unknown> {
     this.ensureOperationAvailable('deduct');
+    const recorded = this.findRecordedMutation('deduct', dto);
+    if (recorded) {
+      return recorded;
+    }
+
     if (this.shouldReturnInvalidResponse('deduct')) {
       return { broken: true };
     }
@@ -108,12 +123,23 @@ export class MockHcmService {
     };
 
     this.balances.set(this.key(dto.employeeId, dto.locationId), updated);
+    this.recordSuccessfulMutation('deduct', dto, updated);
     await this.dispatchBalanceEvents([updated]);
+
+    if (this.shouldReturnPostCommitInvalidResponse('deduct')) {
+      return { broken: true };
+    }
+
     return updated;
   }
 
   public async restore(dto: MockHcmMutationDto): Promise<unknown> {
     this.ensureOperationAvailable('restore');
+    const recorded = this.findRecordedMutation('restore', dto);
+    if (recorded) {
+      return recorded;
+    }
+
     if (this.shouldReturnInvalidResponse('restore')) {
       return { broken: true };
     }
@@ -127,7 +153,13 @@ export class MockHcmService {
     };
 
     this.balances.set(this.key(dto.employeeId, dto.locationId), updated);
+    this.recordSuccessfulMutation('restore', dto, updated);
     await this.dispatchBalanceEvents([updated]);
+
+    if (this.shouldReturnPostCommitInvalidResponse('restore')) {
+      return { broken: true };
+    }
+
     return updated;
   }
 
@@ -203,6 +235,12 @@ export class MockHcmService {
     return this.scenario.invalidResponseOperations.includes(operation);
   }
 
+  private shouldReturnPostCommitInvalidResponse(
+    operation: MockHcmMutationOperation,
+  ): boolean {
+    return this.scenario.postCommitInvalidResponseOperations.includes(operation);
+  }
+
   private nextSourceVersion(): number {
     const version = this.sequence;
     this.sequence += 1;
@@ -211,6 +249,60 @@ export class MockHcmService {
 
   private key(employeeId: string, locationId: string): string {
     return `${employeeId}::${locationId}`;
+  }
+
+  private recordMutationKey(
+    operation: MockHcmMutationOperation,
+    requestId: string,
+  ): string {
+    return `${operation}::${requestId}`;
+  }
+
+  private findRecordedMutation(
+    operation: MockHcmMutationOperation,
+    dto: MockHcmMutationDto,
+  ): HcmBalanceSnapshot | null {
+    this.removeExpiredRecordedMutations();
+
+    const recorded = this.recordedMutations.get(
+      this.recordMutationKey(operation, dto.requestId),
+    );
+
+    if (!recorded) {
+      return null;
+    }
+
+    return { ...recorded.response };
+  }
+
+  private recordSuccessfulMutation(
+    operation: MockHcmMutationOperation,
+    dto: MockHcmMutationDto,
+    response: HcmBalanceSnapshot,
+  ): void {
+    this.removeExpiredRecordedMutations();
+
+    this.recordedMutations.set(this.recordMutationKey(operation, dto.requestId), {
+      operation,
+      requestId: dto.requestId,
+      employeeId: dto.employeeId,
+      locationId: dto.locationId,
+      amount: dto.amount,
+      response: { ...response },
+      expiresAt: new Date(Date.now() + MOCK_HCM_IDEMPOTENCY_RETENTION_MS).toISOString(),
+    });
+  }
+
+  private removeExpiredRecordedMutations(): void {
+    const now = Date.now();
+
+    for (const [key, mutation] of this.recordedMutations.entries()) {
+      if (Date.parse(mutation.expiresAt) > now) {
+        continue;
+      }
+
+      this.recordedMutations.delete(key);
+    }
   }
 
   private async dispatchBalanceEvents(

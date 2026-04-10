@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { TimeOffRequestsRepository } from '../src/database/time-off-requests.repository.js';
 import {
   asEmployee,
   asManager,
@@ -13,12 +14,14 @@ describe('time-off lifecycle', () => {
   let readyOn: Awaited<ReturnType<typeof startReadyOnApp>>;
   let employeeClient: ReturnType<typeof asEmployee>;
   let managerClient: ReturnType<typeof asManager>;
+  let timeOffRequestsRepository: TimeOffRequestsRepository;
 
   beforeEach(async () => {
     mockHcm = await startMockHcmApp();
     readyOn = await startReadyOnApp(mockHcm.baseUrl);
     employeeClient = asEmployee(readyOn.client, 'EMP-1');
     managerClient = asManager(readyOn.client);
+    timeOffRequestsRepository = readyOn.app.get(TimeOffRequestsRepository);
 
     await mockHcm.service.upsertBalances([
       {
@@ -166,9 +169,53 @@ describe('time-off lifecycle', () => {
       .expect(503);
 
     expect(response.body.message).toBe('HCM is unavailable for deduct.');
+    expect(timeOffRequestsRepository.findById(requestId)?.status).toBe(
+      'PENDING_SYNC',
+    );
 
     const balances = await employeeClient.get('/balances').expect(200);
     expect(balances.body.items[0].balance).toBe(10);
+  });
+
+  it('retries approval successfully with the same request id after a pre-commit HCM outage', async () => {
+    const createResponse = await employeeClient
+      .post('/time-off')
+      .send({
+        employeeId: 'EMP-1',
+        locationId: 'LOC-1',
+        amount: 2,
+      })
+      .expect(201);
+
+    const requestId = createResponse.body.request.id as string;
+
+    mockHcm.service.setScenario({
+      unavailableOperations: ['deduct'],
+    });
+
+    await managerClient.post(`/time-off/${requestId}/approve`).expect(503);
+    expect(timeOffRequestsRepository.findById(requestId)?.status).toBe(
+      'PENDING_SYNC',
+    );
+
+    mockHcm.service.setScenario({
+      unavailableOperations: [],
+    });
+
+    const retriedApproval = await managerClient
+      .post(`/time-off/${requestId}/approve`)
+      .expect(201);
+
+    expect(retriedApproval.body.request.status).toBe('APPROVED');
+    expect(retriedApproval.body.balance.balance).toBe(8);
+
+    const balances = await employeeClient.get('/balances').expect(200);
+    expect(balances.body.items[0].balance).toBe(8);
+
+    const hcmBalance = mockHcm.service.getBalance('EMP-1', 'LOC-1') as {
+      balance: number;
+    };
+    expect(hcmBalance.balance).toBe(8);
   });
 
   it('reconciles to the authoritative balance when HCM rejects approval due to stale local state', async () => {
@@ -202,6 +249,102 @@ describe('time-off lifecycle', () => {
     const balances = await employeeClient.get('/balances').expect(200);
     expect(balances.body.items[0].balance).toBe(4);
     expect(balances.body.items[0].status).toBe('DRIFTED');
+  });
+
+  it('retries approval safely when HCM committed the write but returned an invalid response', async () => {
+    const createResponse = await employeeClient
+      .post('/time-off')
+      .send({
+        employeeId: 'EMP-1',
+        locationId: 'LOC-1',
+        amount: 3,
+      })
+      .expect(201);
+
+    const requestId = createResponse.body.request.id as string;
+
+    mockHcm.service.setScenario({
+      postCommitInvalidResponseOperations: ['deduct'],
+    });
+
+    await managerClient.post(`/time-off/${requestId}/approve`).expect(502);
+    expect(timeOffRequestsRepository.findById(requestId)?.status).toBe(
+      'PENDING_SYNC',
+    );
+
+    const firstBalances = await employeeClient.get('/balances').expect(200);
+    expect(firstBalances.body.items[0].balance).toBe(7);
+
+    const retriedApproval = await managerClient
+      .post(`/time-off/${requestId}/approve`)
+      .expect(201);
+
+    expect(retriedApproval.body.request.status).toBe('APPROVED');
+    expect(retriedApproval.body.balance.balance).toBe(7);
+
+    const hcmBalance = mockHcm.service.getBalance('EMP-1', 'LOC-1') as {
+      balance: number;
+    };
+    expect(hcmBalance.balance).toBe(7);
+  });
+
+  it('reconciles the local balance after an ambiguous post-commit approval failure', async () => {
+    const createResponse = await employeeClient
+      .post('/time-off')
+      .send({
+        employeeId: 'EMP-1',
+        locationId: 'LOC-1',
+        amount: 3,
+      })
+      .expect(201);
+
+    const requestId = createResponse.body.request.id as string;
+
+    mockHcm.service.setScenario({
+      postCommitInvalidResponseOperations: ['deduct'],
+    });
+
+    await managerClient.post(`/time-off/${requestId}/approve`).expect(502);
+    expect(timeOffRequestsRepository.findById(requestId)?.status).toBe(
+      'PENDING_SYNC',
+    );
+
+    const balances = await employeeClient.get('/balances').expect(200);
+    expect(balances.body.items[0].balance).toBe(7);
+  });
+
+  it('keeps cancellation retryable through PENDING_SYNC after an ambiguous restore failure', async () => {
+    const createResponse = await employeeClient
+      .post('/time-off')
+      .send({
+        employeeId: 'EMP-1',
+        locationId: 'LOC-1',
+        amount: 3,
+      })
+      .expect(201);
+
+    const requestId = createResponse.body.request.id as string;
+
+    await managerClient.post(`/time-off/${requestId}/approve`).expect(201);
+
+    mockHcm.service.setScenario({
+      postCommitInvalidResponseOperations: ['restore'],
+    });
+
+    await employeeClient.post(`/time-off/${requestId}/cancel`).expect(502);
+    expect(timeOffRequestsRepository.findById(requestId)?.status).toBe(
+      'PENDING_SYNC',
+    );
+
+    const balancesAfterFailure = await employeeClient.get('/balances').expect(200);
+    expect(balancesAfterFailure.body.items[0].balance).toBe(10);
+
+    const retriedCancellation = await employeeClient
+      .post(`/time-off/${requestId}/cancel`)
+      .expect(201);
+
+    expect(retriedCancellation.body.request.status).toBe('CANCELLED');
+    expect(retriedCancellation.body.balance.balance).toBe(10);
   });
 
   it('requires X-User-Id on application requests', async () => {

@@ -129,7 +129,8 @@ minimum:
 - employee identity
 - location identity
 - requested amount
-- lifecycle status
+- lifecycle status, including an explicit pending-synchronization state for ambiguous
+  external write outcomes
 - timestamps for auditing
 
 ## Explicit Non-Goals
@@ -172,6 +173,8 @@ On approval:
 - deduct local balance if it has not already been deducted
 - push the mutation to HCM in real time
 - handle HCM failure or inconsistency defensively
+- move the request to `PENDING_SYNC` when a side-effecting HCM failure leaves the outcome
+  unresolved
 
 ### Reject request
 
@@ -189,6 +192,8 @@ On cancellation:
 - restore balance only if balance was previously deducted
 - synchronize the reversal with HCM when required by the workflow
 - make repeated cancellation safe through idempotency or explicit state rejection
+- use `PENDING_SYNC` for ambiguous external cancellation outcomes so the same operation
+  can be retried safely
 
 ## Defensive Validation Rules
 
@@ -224,6 +229,9 @@ Important:
 - HCM may be unavailable
 - HCM may return incomplete or inconsistent validation
 - ReadyOn must still perform defensive local checks
+- approve and cancel mutations must send the ReadyOn request UUID to HCM
+- HCM should treat `operation + requestId` as an idempotency key
+- HCM should retain successful idempotency records for 72 hours to make retries safe
 
 ### 2. Batch sync API
 

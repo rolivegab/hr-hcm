@@ -24,6 +24,7 @@ import {
 import {
   RequestStatuses,
   type BalanceRecord,
+  type HcmBalanceSnapshot,
   type TimeOffRequestRecord,
 } from '../shared/domain.js';
 import type { CreateTimeOffRequestDto } from './dto/create-time-off-request.dto.js';
@@ -91,9 +92,21 @@ export class TimeOffService {
       return { request, balance: existingBalance };
     }
 
-    if (request.status !== RequestStatuses.Pending) {
+    if (
+      request.status === RequestStatuses.PendingSync &&
+      request.deductedAt !== null
+    ) {
       throw new ConflictException(
-        `Only pending requests can be approved. Current state: ${request.status}.`,
+        'Request cancellation is pending synchronization and cannot be approved.',
+      );
+    }
+
+    if (
+      request.status !== RequestStatuses.Pending &&
+      request.status !== RequestStatuses.PendingSync
+    ) {
+      throw new ConflictException(
+        `Only pending or approval-pending-sync requests can be approved. Current state: ${request.status}.`,
       );
     }
 
@@ -102,7 +115,7 @@ export class TimeOffService {
       throw new ConflictException('Insufficient local balance at approval time.');
     }
 
-    let authoritativeBalance;
+    let authoritativeBalance!: HcmBalanceSnapshot;
     try {
       authoritativeBalance = await this.hcmClient.deductBalance({
         employeeId: request.employeeId,
@@ -111,6 +124,7 @@ export class TimeOffService {
         requestId: request.id,
       });
     } catch (error) {
+      await this.reconcileAfterAmbiguousMutation(error, request);
       this.handleHcmFailure(error, request);
     }
 
@@ -118,10 +132,8 @@ export class TimeOffService {
     let updatedBalance!: BalanceRecord;
 
     this.databaseService.transaction(() => {
-      updatedBalance = this.balancesRepository.adjustBalance(
-        request.employeeId,
-        request.locationId,
-        -request.amount,
+      updatedBalance = this.balancesRepository.upsertAuthoritativeBalance(
+        authoritativeBalance,
       );
       updatedRequest = this.timeOffRequestsRepository.updateState({
         id: request.id,
@@ -183,20 +195,34 @@ export class TimeOffService {
       return { request: updatedRequest, balance };
     }
 
-    if (request.status !== RequestStatuses.Approved) {
+    if (
+      request.status === RequestStatuses.PendingSync &&
+      request.deductedAt === null
+    ) {
       throw new ConflictException(
-        `Only pending or approved requests can be cancelled. Current state: ${request.status}.`,
+        'Request approval is pending synchronization and cannot be cancelled yet.',
       );
     }
 
+    if (
+      request.status !== RequestStatuses.Approved &&
+      request.status !== RequestStatuses.PendingSync
+    ) {
+      throw new ConflictException(
+        `Only pending, approved, or cancellation-pending-sync requests can be cancelled. Current state: ${request.status}.`,
+      );
+    }
+
+    let authoritativeBalance!: HcmBalanceSnapshot;
     try {
-      await this.hcmClient.restoreBalance({
+      authoritativeBalance = await this.hcmClient.restoreBalance({
         employeeId: request.employeeId,
         locationId: request.locationId,
         amount: request.amount,
         requestId: request.id,
       });
     } catch (error) {
+      await this.reconcileAfterAmbiguousMutation(error, request);
       this.handleHcmFailure(error, request);
     }
 
@@ -204,10 +230,8 @@ export class TimeOffService {
     let updatedBalance!: BalanceRecord;
 
     this.databaseService.transaction(() => {
-      updatedBalance = this.balancesRepository.adjustBalance(
-        request.employeeId,
-        request.locationId,
-        request.amount,
+      updatedBalance = this.balancesRepository.upsertAuthoritativeBalance(
+        authoritativeBalance,
       );
       updatedRequest = this.timeOffRequestsRepository.updateState({
         id,
@@ -316,6 +340,26 @@ export class TimeOffService {
     }
   }
 
+  private async reconcileAfterAmbiguousMutation(
+    error: unknown,
+    request: TimeOffRequestRecord,
+  ): Promise<void> {
+    if (!(error instanceof HcmInvalidResponseError)) {
+      return;
+    }
+
+    try {
+      const authoritative = await this.hcmClient.getBalance(
+        request.employeeId,
+        request.locationId,
+      );
+
+      this.balancesRepository.upsertAuthoritativeBalance(authoritative);
+    } catch {
+      // Best effort only: preserve the original mutation error if reconciliation fails.
+    }
+  }
+
   private handleHcmFailure(
     error: unknown,
     request?: TimeOffRequestRecord,
@@ -340,7 +384,7 @@ export class TimeOffService {
       if (request) {
         this.timeOffRequestsRepository.updateState({
           id: request.id,
-          status: request.status,
+          status: RequestStatuses.PendingSync,
           lastError: error.message,
         });
       }
@@ -352,7 +396,7 @@ export class TimeOffService {
       if (request) {
         this.timeOffRequestsRepository.updateState({
           id: request.id,
-          status: request.status,
+          status: RequestStatuses.PendingSync,
           lastError: error.message,
         });
       }
