@@ -94,6 +94,48 @@ export class TimeOffRequestsRepository {
     return row ? mapTimeOffRequestRow(row) : null;
   }
 
+  public list(filters?: {
+    employeeId?: string | undefined;
+    status?: RequestStatus | undefined;
+  }): TimeOffRequestRecord[] {
+    const clauses: string[] = [];
+    const params: Record<string, string> = {};
+
+    if (filters?.employeeId) {
+      clauses.push('employee_id = @employeeId');
+      params.employeeId = filters.employeeId;
+    }
+
+    if (filters?.status) {
+      clauses.push('status = @status');
+      params.status = filters.status;
+    }
+
+    const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.databaseService.connection
+      .prepare(
+        `
+          SELECT
+            id,
+            employee_id,
+            location_id,
+            amount,
+            status,
+            deducted_at,
+            last_error,
+            created_with_hcm_validation,
+            created_at,
+            updated_at
+          FROM time_off_requests
+          ${whereClause}
+          ORDER BY created_at DESC, id DESC
+        `,
+      )
+      .all(params) as TimeOffRequestRow[];
+
+    return rows.map(mapTimeOffRequestRow);
+  }
+
   public updateState(input: {
     id: string;
     status: RequestStatus;

@@ -1,4 +1,4 @@
-import { Body, Controller, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post } from '@nestjs/common';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { UserRoles, type AuthenticatedUser } from '../auth/authenticated-request.js';
@@ -9,6 +9,25 @@ import { TimeOffService } from './time-off.service.js';
 @Controller('time-off')
 export class TimeOffController {
   public constructor(private readonly timeOffService: TimeOffService) {}
+
+  @Roles(UserRoles.Employee, UserRoles.Manager)
+  @Get()
+  public listRequests(@CurrentUser() user: AuthenticatedUser) {
+    return {
+      items: this.timeOffService.listRequests(user),
+    };
+  }
+
+  @Roles(UserRoles.Employee, UserRoles.Manager)
+  @Get(':id')
+  public getRequest(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+  ) {
+    return {
+      request: this.timeOffService.getRequest(user, id),
+    };
+  }
 
   @Roles(UserRoles.Employee)
   @Post()

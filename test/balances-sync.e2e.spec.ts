@@ -47,7 +47,9 @@ describe('balances sync', () => {
       },
     ]);
 
-    const syncResponse = await employeeClient.post('/balances/sync').expect(201);
+    const syncResponse = await adminClient
+      .post('/balances/sync?employeeId=EMP-1')
+      .expect(201);
 
     expect(syncResponse.body.processed).toBe(1);
     expect(syncResponse.body.updated).toBe(1);
@@ -80,7 +82,9 @@ describe('balances sync', () => {
       injectMalformedSnapshotRow: true,
     });
 
-    const syncResponse = await employeeClient.post('/balances/sync').expect(201);
+    const syncResponse = await adminClient
+      .post('/balances/sync?employeeId=EMP-1')
+      .expect(201);
 
     expect(syncResponse.body.processed).toBe(1);
     expect(syncResponse.body.updated).toBe(1);
@@ -101,7 +105,7 @@ describe('balances sync', () => {
       },
     ]);
 
-    await employeeClient.post('/balances/sync').expect(201);
+    await employeeClient.get('/balances').expect(200);
 
     const response = await employeeClient
       .get('/balances?employeeId=EMP-2')
@@ -135,8 +139,28 @@ describe('balances sync', () => {
       invalidResponseOperations: ['snapshot'],
     });
 
-    const response = await employeeClient.post('/balances/sync').expect(502);
+    const response = await adminClient
+      .post('/balances/sync?employeeId=EMP-1')
+      .expect(502);
     expect(response.body.message).toContain('snapshot');
+  });
+
+  it('hydrates employee balances on read without requiring an explicit sync button flow', async () => {
+    await mockHcm.service.upsertBalances([
+      {
+        employeeId: 'EMP-1',
+        employeeName: 'Taylor Employee',
+        locationId: 'LOC-1',
+        locationName: 'Recife',
+        balance: 11,
+      },
+    ]);
+
+    const balances = await employeeClient.get('/balances').expect(200);
+
+    expect(balances.body.items).toHaveLength(1);
+    expect(balances.body.items[0].balance).toBe(11);
+    expect(balances.body.items[0].status).toBe('SYNCED');
   });
 
   it('subscribes to HCM webhooks and applies signed balance updates', async () => {

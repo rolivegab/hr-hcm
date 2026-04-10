@@ -116,24 +116,26 @@ All ReadyOn lifecycle operations require `X-User-Id` and `X-User-Roles`.
 
 ### Create request
 
-- Requires an existing local balance for the employee/location scope.
+- Hydrates the employee/location balance scope from HCM when the local cache is missing.
 - Requires the actor to have the `employee` role.
 - Requires body `employeeId` to match `X-User-Id`.
 - Rejects if local balance is insufficient.
-- Optionally validates against HCM in real time through `validateWithHcm`.
+- Performs a best-effort HCM validation before creating the request when local cache
+  already exists.
 - Does not deduct balance at creation time.
 - Creates the request in `PENDING`.
 
 Design note:
 
-- Create-time HCM validation is intentionally optional in this implementation.
-- The tradeoff is lower latency and higher create-path availability versus stronger
-  upfront authoritative confirmation.
+- The frontend is not expected to choose a validation strategy.
+- ReadyOn hydrates missing balances from HCM automatically and attempts create-time HCM
+  validation internally when cached data already exists.
+- If the local cache already exists and HCM is temporarily unavailable, ReadyOn may still
+  accept the request based on its local balance check to keep request capture available.
 - The authoritative enforcement point remains approval, where HCM deduction is always
   attempted.
-- This means create can still succeed against a stale local cache, but the design keeps
-  the employee request-creation flow lightweight and relies on later authoritative
-  approval-time enforcement.
+- This keeps the employee request-creation flow frontend-friendly while preserving HCM
+  authority at approval time.
 
 ### Approve request
 
@@ -175,8 +177,18 @@ Design note:
 ### ReadyOn service
 
 - All ReadyOn endpoints require `X-User-Id` and `X-User-Roles`.
+- Product-facing endpoints used by the frontend are intentionally small and should handle
+  hydration and reconciliation internally whenever possible.
+- `GET /time-off`
+  - authorization: requires `employee` or `manager` role
+  - employees receive only their own requests
+  - managers can retrieve all requests
+- `GET /time-off/:id`
+  - authorization: requires `employee` or `manager` role
+  - employees may retrieve only their own request
+  - managers may retrieve any request
 - `POST /time-off`
-  - body: `employeeId`, `locationId`, `amount`, optional `validateWithHcm`
+  - body: `employeeId`, `locationId`, `amount`
   - authorization: requires `employee` role and `body.employeeId === X-User-Id`
 - `POST /time-off/:id/approve`
   - authorization: requires `manager` role
@@ -188,10 +200,14 @@ Design note:
 - `GET /balances`
   - optional query: `employeeId`, `locationId`
   - authorization: requires `employee` role
+  - automatically hydrates balances from HCM when the local cache is empty
+  - best-effort refreshes known scopes from HCM on read
   - only balances for `X-User-Id` are returned
 - `POST /balances/sync`
-  - authorization: requires `employee` role
-  - reconciles and returns only balance rows for `X-User-Id`
+  - authorization: requires `admin` role
+  - operational reconciliation endpoint, not a normal frontend workflow endpoint
+  - may reconcile all balances or a targeted `employeeId` slice
+  - exists as a safety net for incident recovery, webhook outages, and bulk drift repair
 - `POST /integrations/hcm/webhook-subscriptions`
   - authenticated ReadyOn endpoint that asks HCM to create a webhook subscription
   - authorization: requires `admin` role
@@ -218,7 +234,9 @@ Design note:
 
 ### Real-time
 
-- Create may optionally validate against HCM.
+- `GET /balances` automatically hydrates missing cache and best-effort refreshes known scopes.
+- Create automatically hydrates a missing balance scope from HCM.
+- Create also performs best-effort HCM validation when a cached scope already exists.
 - Approval always attempts HCM deduction.
 - Approved cancellation always attempts HCM restoration.
 - ReadyOn sends its UUID request id on approval and cancellation.
@@ -230,17 +248,28 @@ Design note:
 ### Batch
 
 - `POST /balances/sync` fetches the full HCM snapshot.
+- This endpoint is treated as an admin/support reconciliation tool rather than a normal
+  employee-facing product API.
+- It exists intentionally even though `GET /balances` and request flows already do
+  targeted refreshes, because some inconsistencies are better repaired in bulk.
+- Example uses include webhook delivery outages, recovery after HCM incidents, support-led
+  reconciliation, and periodic background repair of balances that have not been touched by
+  recent user actions.
 - Snapshot is interpreted as current balance state, not request history.
 - Valid rows are applied even if one row is malformed.
 - Malformed rows are surfaced as partial sync failures.
+
+Design note:
+
+- The presence of `POST /balances/sync` is not a frontend flaw.
+- It is an operational recovery mechanism that complements, rather than replaces,
+  real-time hydration, request-time HCM validation, and signed webhook updates.
 
 ### Source of truth precedence
 
 - HCM wins for balance authority.
 - When local state is stale, local balances are reconciled and marked `DRIFTED`.
 - A successful batch sync moves balances back to `SYNCED`.
-- Employee-triggered sync is scoped to the authenticated employee and does not return
-  balances for other employees.
 - Webhook updates are applied only if `incoming.sourceVersion > stored.sourceVersion`.
 - Older or duplicate webhook versions are ignored to prevent out-of-order corruption.
 
@@ -336,13 +365,20 @@ Rejected for this take-home because it complicates reservation semantics and mak
 less distinct. Deducting on approval keeps the workflow easier to reason about while still
 meeting the prompt.
 
-### Always validate create requests with HCM
+### Frontend-managed sync buttons
 
-Rejected as the default policy for this take-home. The implementation keeps create-time
-HCM validation optional because create is treated as workflow capture, not the final
-authoritative balance mutation. This reduces dependency on HCM availability and latency
-for every employee request, while still allowing stricter validation through the
-`validateWithHcm` flag and enforcing authority at approval time.
+Rejected as the primary product model. The frontend should not need to coordinate explicit
+balance reconciliation before normal user actions. The implementation therefore makes
+`GET /balances` and `POST /time-off` more autonomous and keeps explicit batch sync as an
+admin/support endpoint.
+
+### Fail closed on every create-time HCM read issue
+
+Rejected as the default policy for this take-home. The implementation hydrates missing
+scopes from HCM, but if a cached scope already exists and the create-time HCM read is
+temporarily unavailable, ReadyOn may still accept the request based on local balance. This
+keeps the request-capture UX available while preserving authoritative enforcement at
+approval time.
 
 ### Trust HCM only
 

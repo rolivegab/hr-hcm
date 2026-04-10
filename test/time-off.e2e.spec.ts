@@ -33,7 +33,7 @@ describe('time-off lifecycle', () => {
       },
     ]);
 
-    await employeeClient.post('/balances/sync').expect(201);
+    await employeeClient.get('/balances').expect(200);
   });
 
   afterEach(async () => {
@@ -69,6 +69,30 @@ describe('time-off lifecycle', () => {
     const balances = await employeeClient.get('/balances').expect(200);
     expect(balances.body.items).toHaveLength(1);
     expect(balances.body.items[0].balance).toBe(7);
+  });
+
+  it('hydrates a missing balance scope from HCM during request creation', async () => {
+    await mockHcm.service.upsertBalances([
+      {
+        employeeId: 'EMP-3',
+        employeeName: 'Jordan Employee',
+        locationId: 'LOC-3',
+        locationName: 'Porto',
+        balance: 6,
+      },
+    ]);
+
+    const createResponse = await asEmployee(readyOn.client, 'EMP-3')
+      .post('/time-off')
+      .send({
+        employeeId: 'EMP-3',
+        locationId: 'LOC-3',
+        amount: 2,
+      })
+      .expect(201);
+
+    expect(createResponse.body.request.employeeId).toBe('EMP-3');
+    expect(createResponse.body.balance.balance).toBe(6);
   });
 
   it('rejects a request without changing the balance', async () => {
@@ -137,7 +161,6 @@ describe('time-off lifecycle', () => {
         employeeId: 'EMP-1',
         locationId: 'LOC-1',
         amount: 5,
-        validateWithHcm: true,
       })
       .expect(409);
 
@@ -145,7 +168,7 @@ describe('time-off lifecycle', () => {
 
     const balances = await employeeClient.get('/balances').expect(200);
     expect(balances.body.items[0].balance).toBe(4);
-    expect(balances.body.items[0].status).toBe('DRIFTED');
+    expect(balances.body.items[0].status).toBe('SYNCED');
   });
 
   it('returns service unavailable on approval when HCM cannot be reached and keeps local balance unchanged', async () => {
@@ -268,7 +291,7 @@ describe('time-off lifecycle', () => {
 
     const balances = await employeeClient.get('/balances').expect(200);
     expect(balances.body.items[0].balance).toBe(1);
-    expect(balances.body.items[0].status).toBe('DRIFTED');
+    expect(balances.body.items[0].status).toBe('SYNCED');
   });
 
   it('reconciles to the authoritative balance when HCM rejects approval due to stale local state', async () => {
@@ -301,7 +324,7 @@ describe('time-off lifecycle', () => {
 
     const balances = await employeeClient.get('/balances').expect(200);
     expect(balances.body.items[0].balance).toBe(4);
-    expect(balances.body.items[0].status).toBe('DRIFTED');
+    expect(balances.body.items[0].status).toBe('SYNCED');
   });
 
   it('retries approval safely when HCM committed the write but returned an invalid response', async () => {
@@ -450,7 +473,7 @@ describe('time-off lifecycle', () => {
       },
     ]);
 
-    await asEmployee(readyOn.client, 'EMP-2').post('/balances/sync').expect(201);
+    await asEmployee(readyOn.client, 'EMP-2').get('/balances').expect(200);
 
     const otherRequest = await asEmployee(readyOn.client, 'EMP-2')
       .post('/time-off')
@@ -467,6 +490,68 @@ describe('time-off lifecycle', () => {
 
     expect(response.body.message).toBe(
       'Employees can only cancel their own requests.',
+    );
+  });
+
+  it('lists employee-owned requests and exposes request details', async () => {
+    const createResponse = await employeeClient
+      .post('/time-off')
+      .send({
+        employeeId: 'EMP-1',
+        locationId: 'LOC-1',
+        amount: 1,
+      })
+      .expect(201);
+
+    const requestId = createResponse.body.request.id as string;
+
+    const listedRequests = await employeeClient.get('/time-off').expect(200);
+    expect(listedRequests.body.items).toHaveLength(1);
+    expect(listedRequests.body.items[0].id).toBe(requestId);
+
+    const fetchedRequest = await employeeClient
+      .get(`/time-off/${requestId}`)
+      .expect(200);
+
+    expect(fetchedRequest.body.request.id).toBe(requestId);
+    expect(fetchedRequest.body.request.employeeId).toBe('EMP-1');
+  });
+
+  it('lets managers list requests but forbids employees from reading another employee request', async () => {
+    await mockHcm.service.upsertBalances([
+      {
+        employeeId: 'EMP-2',
+        employeeName: 'Morgan Employee',
+        locationId: 'LOC-2',
+        locationName: 'Lisbon',
+        balance: 5,
+      },
+    ]);
+
+    await asEmployee(readyOn.client, 'EMP-2').get('/balances').expect(200);
+
+    const otherRequest = await asEmployee(readyOn.client, 'EMP-2')
+      .post('/time-off')
+      .send({
+        employeeId: 'EMP-2',
+        locationId: 'LOC-2',
+        amount: 1,
+      })
+      .expect(201);
+
+    const managerView = await managerClient.get('/time-off').expect(200);
+    expect(
+      managerView.body.items.some(
+        (item: { id: string }) => item.id === otherRequest.body.request.id,
+      ),
+    ).toBe(true);
+
+    const response = await employeeClient
+      .get(`/time-off/${otherRequest.body.request.id as string}`)
+      .expect(403);
+
+    expect(response.body.message).toBe(
+      'Employees can only retrieve their own requests.',
     );
   });
 });

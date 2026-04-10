@@ -4,6 +4,7 @@ import { CurrentUser } from '../auth/current-user.decorator.js';
 import { UserRoles, type AuthenticatedUser } from '../auth/authenticated-request.js';
 import { Roles } from '../auth/roles.decorator.js';
 import { ListBalancesQueryDto } from './dto/list-balances-query.dto.js';
+import { SyncBalancesQueryDto } from './dto/sync-balances-query.dto.js';
 import { BalancesService } from './balances.service.js';
 
 @Controller('balances')
@@ -12,18 +13,18 @@ export class BalancesController {
 
   @Roles(UserRoles.Employee)
   @Get()
-  public listBalances(
+  public async listBalances(
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListBalancesQueryDto,
   ) {
     return {
-      items: this.balancesService.listBalances(user, query),
+      items: await this.balancesService.listBalances(user, query),
     };
   }
 
-  @Roles(UserRoles.Employee)
+  @Roles(UserRoles.Admin)
   @Post('sync')
-  public syncBalances(@CurrentUser() user: AuthenticatedUser) {
-    return this.balancesService.syncBalances(user);
+  public syncBalances(@Query() query: SyncBalancesQueryDto) {
+    return this.balancesService.syncBalances(query);
   }
 }

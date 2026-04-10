@@ -2,6 +2,7 @@ import {
   BadGatewayException,
   ForbiddenException,
   Injectable,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 
@@ -14,6 +15,7 @@ import { HcmClient } from '../hcm/hcm.client.js';
 import { parseHcmBalanceSnapshot } from '../hcm/hcm.parsers.js';
 import {
   HcmInvalidResponseError,
+  HcmBusinessRuleError,
   HcmUnavailableError,
 } from '../hcm/hcm.types.js';
 import type {
@@ -29,7 +31,7 @@ export class BalancesService {
     private readonly hcmClient: HcmClient,
   ) {}
 
-  public listBalances(
+  public async listBalances(
     user: AuthenticatedUser,
     filters?: {
       employeeId?: string | undefined;
@@ -44,15 +46,22 @@ export class BalancesService {
       );
     }
 
+    const employeeId = user.userId;
+    if (filters?.locationId) {
+      await this.refreshLocationBalance(employeeId, filters.locationId);
+    } else {
+      await this.refreshEmployeeBalances(employeeId);
+    }
+
     return this.balancesRepository.list({
-      employeeId: user.userId,
+      employeeId,
       locationId: filters?.locationId,
     });
   }
 
-  public async syncBalances(user: AuthenticatedUser): Promise<BalanceSyncResult> {
-    this.assertEmployeeRole(user);
-
+  public async syncBalances(filters?: {
+    employeeId?: string | undefined;
+  }): Promise<BalanceSyncResult> {
     let snapshot;
 
     try {
@@ -72,12 +81,16 @@ export class BalancesService {
     const items = snapshot
       .map((row) => row)
       .filter((row) => {
+        if (!filters?.employeeId) {
+          return true;
+        }
+
         if (!row || typeof row !== 'object') {
           return false;
         }
 
         const candidate = row as { employeeId?: unknown };
-        return candidate.employeeId === user.userId;
+        return candidate.employeeId === filters.employeeId;
       });
 
     const syncedItems = [];
@@ -139,6 +152,82 @@ export class BalancesService {
   private assertEmployeeRole(user: AuthenticatedUser): void {
     if (!user.roles.includes(UserRoles.Employee)) {
       throw new ForbiddenException('Only employees can retrieve balances.');
+    }
+  }
+
+  private async refreshEmployeeBalances(employeeId: string): Promise<void> {
+    const localBalances = this.balancesRepository.list({ employeeId });
+    if (localBalances.length === 0) {
+      await this.hydrateEmployeeBalancesFromSnapshot(employeeId);
+      return;
+    }
+
+    await Promise.all(
+      localBalances.map((balance) =>
+        this.refreshKnownScope(balance.employeeId, balance.locationId),
+      ),
+    );
+  }
+
+  private async refreshLocationBalance(
+    employeeId: string,
+    locationId: string,
+  ): Promise<void> {
+    const localBalance = this.balancesRepository.findByScope(employeeId, locationId);
+    if (!localBalance) {
+      try {
+        const authoritative = await this.hcmClient.getBalance(employeeId, locationId);
+        this.balancesRepository.upsertAuthoritativeBalance(authoritative);
+      } catch (error) {
+        if (error instanceof HcmBusinessRuleError) {
+          return;
+        }
+
+        if (error instanceof HcmUnavailableError) {
+          throw new ServiceUnavailableException(error.message);
+        }
+
+        if (error instanceof HcmInvalidResponseError) {
+          throw new BadGatewayException(error.message);
+        }
+
+        throw error;
+      }
+
+      return;
+    }
+
+    await this.refreshKnownScope(employeeId, locationId);
+  }
+
+  private async hydrateEmployeeBalancesFromSnapshot(
+    employeeId: string,
+  ): Promise<void> {
+    const syncResult = await this.syncBalances({ employeeId });
+    if (syncResult.items.length > 0 || syncResult.processed > 0) {
+      return;
+    }
+
+    throw new NotFoundException('No balances found for the authenticated employee.');
+  }
+
+  private async refreshKnownScope(
+    employeeId: string,
+    locationId: string,
+  ): Promise<void> {
+    try {
+      const authoritative = await this.hcmClient.getBalance(employeeId, locationId);
+      this.balancesRepository.upsertAuthoritativeBalance(authoritative);
+    } catch (error) {
+      if (
+        error instanceof HcmBusinessRuleError ||
+        error instanceof HcmUnavailableError ||
+        error instanceof HcmInvalidResponseError
+      ) {
+        return;
+      }
+
+      throw error;
     }
   }
 }

@@ -44,40 +44,73 @@ export class TimeOffService {
   ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
     this.assertCanCreateRequest(user, input.employeeId);
 
-    const balance = this.balancesRepository.findByScope(
+    const {
+      balance,
+      hydratedFromHcm,
+    } = await this.resolveCreateBalance(
       input.employeeId,
       input.locationId,
     );
-
-    if (!balance) {
-      throw new NotFoundException(
-        'No local balance exists for the employee/location scope.',
-      );
-    }
 
     if (balance.balance < input.amount) {
       throw new ConflictException('Insufficient local balance.');
     }
 
-    let effectiveBalance = balance;
-    const validateWithHcm = input.validateWithHcm ?? false;
-
-    if (validateWithHcm) {
-      effectiveBalance = await this.validateAgainstHcm(balance, input.amount);
-    }
+    const effectiveBalance = hydratedFromHcm
+      ? balance
+      : await this.validateAgainstHcmOnCreate(balance, input.amount);
+    const createdWithHcmValidation = hydratedFromHcm || effectiveBalance.version !== balance.version;
 
     const request = this.timeOffRequestsRepository.create({
       id: randomUUID(),
       employeeId: input.employeeId,
       locationId: input.locationId,
       amount: input.amount,
-      createdWithHcmValidation: validateWithHcm,
+      createdWithHcmValidation,
     });
 
     return {
       request,
       balance: effectiveBalance,
     };
+  }
+
+  public listRequests(user: AuthenticatedUser): TimeOffRequestRecord[] {
+    if (user.roles.includes(UserRoles.Manager)) {
+      return this.timeOffRequestsRepository.list();
+    }
+
+    if (user.roles.includes(UserRoles.Employee)) {
+      return this.timeOffRequestsRepository.list({
+        employeeId: user.userId,
+      });
+    }
+
+    throw new ForbiddenException(
+      'Only employees or managers can retrieve time-off requests.',
+    );
+  }
+
+  public getRequest(
+    user: AuthenticatedUser,
+    id: string,
+  ): TimeOffRequestRecord {
+    const request = this.requireRequest(id);
+
+    if (user.roles.includes(UserRoles.Manager)) {
+      return request;
+    }
+
+    if (
+      user.roles.includes(UserRoles.Employee) &&
+      user.userId === request.employeeId
+    ) {
+      return request;
+    }
+
+    throw new ForbiddenException(
+      'Employees can only retrieve their own requests.',
+    );
   }
 
   public async approveRequest(
@@ -313,6 +346,50 @@ export class TimeOffService {
     }
 
     return balance;
+  }
+
+  private async resolveCreateBalance(
+    employeeId: string,
+    locationId: string,
+  ): Promise<{
+    balance: BalanceRecord;
+    hydratedFromHcm: boolean;
+  }> {
+    const localBalance = this.balancesRepository.findByScope(employeeId, locationId);
+    if (localBalance) {
+      return {
+        balance: localBalance,
+        hydratedFromHcm: false,
+      };
+    }
+
+    try {
+      const authoritative = await this.hcmClient.getBalance(employeeId, locationId);
+      return {
+        balance: this.balancesRepository.upsertAuthoritativeBalance(authoritative),
+        hydratedFromHcm: true,
+      };
+    } catch (error) {
+      this.handleHcmFailure(error);
+    }
+  }
+
+  private async validateAgainstHcmOnCreate(
+    localBalance: BalanceRecord,
+    requestedAmount: number,
+  ): Promise<BalanceRecord> {
+    try {
+      return await this.validateAgainstHcm(localBalance, requestedAmount);
+    } catch (error) {
+      if (
+        error instanceof ServiceUnavailableException ||
+        error instanceof BadGatewayException
+      ) {
+        return localBalance;
+      }
+
+      throw error;
+    }
   }
 
   private async validateAgainstHcm(

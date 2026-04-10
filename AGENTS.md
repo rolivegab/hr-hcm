@@ -60,8 +60,11 @@ Do not model employee and manager as separate identity headers.
 Authorization expectations:
 
 - employees create requests for themselves and read only their own balances
+- employees read only their own requests
 - managers approve and reject requests
+- managers can review request lists and details
 - admins manage integration/bootstrap operations such as HCM webhook subscription setup
+  and manual reconciliation operations
 - cancellation may be performed by the request-owning employee or a manager
 
 For employee-scoped actions, assume the employee actor's `X-User-Id` matches the target
@@ -156,7 +159,8 @@ The service must manage the time-off request lifecycle and preserve balance inte
 On create:
 
 - validate the requested amount against local cached balance
-- optionally validate against HCM in real time when that path is available
+- hydrate the requested balance scope from HCM when the local cache is missing
+- attempt best-effort HCM validation internally when cached data already exists
 - reject invalid employee/location combinations
 - reject insufficient local balance
 - avoid assuming HCM validation will always catch every invalid case
@@ -234,6 +238,7 @@ Important:
 - HCM may be unavailable
 - HCM may return incomplete or inconsistent validation
 - ReadyOn must still perform defensive local checks
+- the frontend should not need to pick a validation mode for create requests
 - approve and cancel mutations must send the ReadyOn request UUID to HCM
 - HCM should treat `operation + requestId` as an idempotency key
 - HCM should retain successful idempotency records for 72 hours to make retries safe
@@ -316,6 +321,8 @@ At minimum, the implementation must correctly handle:
 
 The service must expose REST endpoints equivalent to the following:
 
+- `GET /time-off`
+- `GET /time-off/:id`
 - `POST /time-off`
 - `POST /time-off/:id/approve`
 - `POST /time-off/:id/reject`
@@ -327,6 +334,13 @@ The service must expose REST endpoints equivalent to the following:
 
 Authorization note:
 
+- `GET /balances`, `GET /time-off`, `GET /time-off/:id`, and the time-off mutation
+  endpoints are the product-facing API surface the frontend should consume
+- `POST /balances/sync` is an admin/support reconciliation endpoint, not a normal
+  employee-facing workflow action
+- `POST /balances/sync` exists intentionally as a bulk repair/safety-net mechanism for
+  webhook outages, incident recovery, and reconciliation of stale balances that normal
+  user traffic may not touch
 - `POST /integrations/hcm/webhook-subscriptions` is an admin-only integration endpoint,
   not a normal employee or manager workflow action
 
