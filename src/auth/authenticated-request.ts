@@ -1,6 +1,7 @@
 export const UserRoles = {
   Employee: 'employee',
   Manager: 'manager',
+  Admin: 'admin',
 } as const;
 
 export type UserRole = (typeof UserRoles)[keyof typeof UserRoles];
@@ -16,5 +17,9 @@ export interface AuthenticatedRequest {
 }
 
 export function isUserRole(value: string): value is UserRole {
-  return value === UserRoles.Employee || value === UserRoles.Manager;
+  return (
+    value === UserRoles.Employee ||
+    value === UserRoles.Manager ||
+    value === UserRoles.Admin
+  );
 }

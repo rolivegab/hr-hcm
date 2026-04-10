@@ -81,6 +81,16 @@ export function asManager(
   return asUser(client, userId, [UserRoles.Manager]);
 }
 
+export function asAdmin(
+  client: ReturnType<typeof request>,
+  userId = 'ADMIN-1',
+): {
+  get: (url: string) => Test;
+  post: (url: string) => Test;
+} {
+  return asUser(client, userId, [UserRoles.Admin]);
+}
+
 export function asUser(
   client: ReturnType<typeof request>,
   userId: string,

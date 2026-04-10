@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { signHcmWebhookPayload } from '../src/shared/hcm-webhook-signature.js';
 
 import {
+  asAdmin,
   asEmployee,
   asManager,
   closeApps,
@@ -14,12 +15,14 @@ describe('balances sync', () => {
   let readyOn: Awaited<ReturnType<typeof startReadyOnApp>>;
   let employeeClient: ReturnType<typeof asEmployee>;
   let managerClient: ReturnType<typeof asManager>;
+  let adminClient: ReturnType<typeof asAdmin>;
 
   beforeEach(async () => {
     mockHcm = await startMockHcmApp();
     readyOn = await startReadyOnApp(mockHcm.baseUrl);
     employeeClient = asEmployee(readyOn.client, 'EMP-1');
     managerClient = asManager(readyOn.client);
+    adminClient = asAdmin(readyOn.client);
   });
 
   afterEach(async () => {
@@ -137,7 +140,7 @@ describe('balances sync', () => {
   });
 
   it('subscribes to HCM webhooks and applies signed balance updates', async () => {
-    const subscriptionResponse = await employeeClient
+    const subscriptionResponse = await adminClient
       .post('/integrations/hcm/webhook-subscriptions')
       .expect(201);
 
@@ -180,7 +183,7 @@ describe('balances sync', () => {
   });
 
   it('ignores stale signed webhook updates when an older version arrives later', async () => {
-    const subscriptionResponse = await employeeClient
+    const subscriptionResponse = await adminClient
       .post('/integrations/hcm/webhook-subscriptions')
       .expect(201);
 
@@ -248,5 +251,23 @@ describe('balances sync', () => {
     const balances = await employeeClient.get('/balances').expect(200);
     expect(balances.body.items[0].balance).toBe(5);
     expect(balances.body.items[0].sourceVersion).toBe(3);
+  });
+
+  it('forbids non-admin users from rotating the HCM webhook subscription', async () => {
+    const employeeResponse = await employeeClient
+      .post('/integrations/hcm/webhook-subscriptions')
+      .expect(403);
+
+    expect(employeeResponse.body.message).toBe(
+      'This endpoint requires one of the following roles: admin.',
+    );
+
+    const managerResponse = await managerClient
+      .post('/integrations/hcm/webhook-subscriptions')
+      .expect(403);
+
+    expect(managerResponse.body.message).toBe(
+      'This endpoint requires one of the following roles: admin.',
+    );
   });
 });

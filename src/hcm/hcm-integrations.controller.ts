@@ -1,5 +1,8 @@
 import { BadRequestException, Controller, Headers, Post } from '@nestjs/common';
 
+import { UserRoles } from '../auth/authenticated-request.js';
+import { Roles } from '../auth/roles.decorator.js';
+
 import { HcmSubscriptionsService } from './hcm-subscriptions.service.js';
 
 @Controller('integrations/hcm')
@@ -8,6 +11,7 @@ export class HcmIntegrationsController {
     private readonly hcmSubscriptionsService: HcmSubscriptionsService,
   ) {}
 
+  @Roles(UserRoles.Admin)
   @Post('webhook-subscriptions')
   public createWebhookSubscription(
     @Headers('host') host: string | undefined,

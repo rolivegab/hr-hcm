@@ -61,6 +61,7 @@ Authorization expectations:
 
 - employees create requests for themselves and read only their own balances
 - managers approve and reject requests
+- admins manage integration/bootstrap operations such as HCM webhook subscription setup
 - cancellation may be performed by the request-owning employee or a manager
 
 For employee-scoped actions, assume the employee actor's `X-User-Id` matches the target
@@ -319,6 +320,11 @@ The service must expose REST endpoints equivalent to the following:
 - `POST /balances/sync`
 - `POST /integrations/hcm/webhook-subscriptions`
 - `POST /webhooks/hcm/balances`
+
+Authorization note:
+
+- `POST /integrations/hcm/webhook-subscriptions` is an admin-only integration endpoint,
+  not a normal employee or manager workflow action
 
 The TRD must define request and response contracts for these endpoints, including:
 

@@ -18,7 +18,8 @@ perform login or token validation itself. Instead, it requires trusted
 `X-User-Id` and `X-User-Roles` headers on every ReadyOn API request. The service uses a
 single authenticated principal plus role claims, not separate employee and manager
 identity headers. Employees are limited to their own resource scope. Managers are
-authorized for approval and rejection workflows.
+authorized for approval and rejection workflows. Admin actors are reserved for
+integration setup operations such as creating the HCM webhook subscription.
 
 ReadyOn also accepts versioned HCM balance webhooks. These webhook endpoints are trusted
 system-to-system integration paths and are not protected by ReadyOn user headers. Trust is
@@ -52,7 +53,7 @@ newer than the currently stored HCM version for the same `(employeeId, locationI
 - Local repositories for balances and time-off requests
 - HCM client using HTTP `fetch`
 - Global request guard requiring `X-User-Id` and `X-User-Roles` on ReadyOn endpoints
-- Role-aware authorization checks for employee and manager personas
+- Role-aware authorization checks for employee, manager, and admin personas
 - Outbound webhook subscription registration from ReadyOn to HCM
 - Public HCM webhook endpoint for near-real-time balance updates
 - Stored HCM subscription secret and identifier for webhook verification
@@ -109,7 +110,7 @@ newer than the currently stored HCM version for the same `(employeeId, locationI
 All ReadyOn lifecycle operations require `X-User-Id` and `X-User-Roles`.
 
 - `X-User-Id` identifies the authenticated actor.
-- `X-User-Roles` is a comma-separated role list such as `employee` or `manager`.
+- `X-User-Roles` is a comma-separated role list such as `employee`, `manager`, or `admin`.
 - For employee-scoped actions, the implementation assumes an employee actor's `X-User-Id`
   matches the target `employeeId`.
 
@@ -189,6 +190,7 @@ Design note:
   - reconciles and returns only balance rows for `X-User-Id`
 - `POST /integrations/hcm/webhook-subscriptions`
   - authenticated ReadyOn endpoint that asks HCM to create a webhook subscription
+  - authorization: requires `admin` role
   - builds callback URL from the current ReadyOn origin
   - stores returned `subscriptionId` and signing secret locally
 - `POST /webhooks/hcm/balances`
