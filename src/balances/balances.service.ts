@@ -21,8 +21,8 @@ export class BalancesService {
   ) {}
 
   public listBalances(filters?: {
-    employeeId?: string;
-    locationId?: string;
+    employeeId?: string | undefined;
+    locationId?: string | undefined;
   }) {
     return this.balancesRepository.list(filters);
   }

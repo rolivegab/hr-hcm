@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Post } from '@nestjs/common';
 
-import { MockBalanceDto, UpsertMockBalancesDto } from './dto/mock-balance.dto.js';
+import { UpsertMockBalancesDto } from './dto/mock-balance.dto.js';
 import { MockHcmMutationDto } from './dto/mock-hcm-mutation.dto.js';
 import { MockHcmScenarioDto } from './dto/mock-hcm-scenario.dto.js';
 import { MockHcmService } from './mock-hcm.service.js';

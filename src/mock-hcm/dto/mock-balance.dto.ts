@@ -1,51 +1,35 @@
-import { Type } from 'class-transformer';
-import {
-  ArrayMinSize,
-  IsArray,
-  IsISO8601,
-  IsNotEmpty,
-  IsNumber,
-  IsOptional,
-  IsString,
-  Min,
-  ValidateNested,
-} from 'class-validator';
+import { z } from 'zod';
+
+export const mockBalanceSchema = z.object({
+  employeeId: z.string().trim().min(1, 'employeeId is required.'),
+  employeeName: z.string().trim().min(1, 'employeeName is required.'),
+  locationId: z.string().trim().min(1, 'locationId is required.'),
+  locationName: z.string().trim().min(1, 'locationName is required.'),
+  balance: z.coerce
+    .number()
+    .min(0, 'balance must be greater than or equal to 0.'),
+  updatedAt: z.iso.datetime().optional(),
+  sourceVersion: z.string().trim().min(1).optional(),
+});
+
+export const upsertMockBalancesSchema = z.object({
+  balances: z.array(mockBalanceSchema).min(1, 'balances must contain at least one item.'),
+});
 
 export class MockBalanceDto {
-  @IsString()
-  @IsNotEmpty()
+  public static readonly schema = mockBalanceSchema;
+
   public employeeId!: string;
-
-  @IsString()
-  @IsNotEmpty()
   public employeeName!: string;
-
-  @IsString()
-  @IsNotEmpty()
   public locationId!: string;
-
-  @IsString()
-  @IsNotEmpty()
   public locationName!: string;
-
-  @Type(() => Number)
-  @IsNumber({ allowNaN: false, allowInfinity: false })
-  @Min(0)
   public balance!: number;
-
-  @IsOptional()
-  @IsISO8601()
   public updatedAt?: string;
-
-  @IsOptional()
-  @IsString()
   public sourceVersion?: string;
 }
 
 export class UpsertMockBalancesDto {
-  @IsArray()
-  @ArrayMinSize(1)
-  @ValidateNested({ each: true })
-  @Type(() => MockBalanceDto)
+  public static readonly schema = upsertMockBalancesSchema;
+
   public balances!: MockBalanceDto[];
 }

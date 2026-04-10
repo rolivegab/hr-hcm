@@ -1,21 +1,19 @@
-import { Type } from 'class-transformer';
-import { IsNotEmpty, IsNumber, IsString, Min } from 'class-validator';
+import { z } from 'zod';
+
+export const mockHcmMutationSchema = z.object({
+  employeeId: z.string().trim().min(1, 'employeeId is required.'),
+  locationId: z.string().trim().min(1, 'locationId is required.'),
+  amount: z.coerce
+    .number()
+    .positive('amount must be greater than 0.'),
+  requestId: z.string().trim().min(1, 'requestId is required.'),
+});
 
 export class MockHcmMutationDto {
-  @IsString()
-  @IsNotEmpty()
+  public static readonly schema = mockHcmMutationSchema;
+
   public employeeId!: string;
-
-  @IsString()
-  @IsNotEmpty()
   public locationId!: string;
-
-  @Type(() => Number)
-  @IsNumber({ allowNaN: false, allowInfinity: false })
-  @Min(0.01)
   public amount!: number;
-
-  @IsString()
-  @IsNotEmpty()
   public requestId!: string;
 }

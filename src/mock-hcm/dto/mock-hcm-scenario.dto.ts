@@ -1,21 +1,20 @@
-import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsIn, IsOptional } from 'class-validator';
+import { z } from 'zod';
 
+import { booleanFromUnknown } from '../../shared/zod-validation.js';
 import { MockHcmOperations } from '../mock-hcm.types.js';
 
+const mockHcmOperationSchema = z.enum(MockHcmOperations);
+
+export const mockHcmScenarioSchema = z.object({
+  unavailableOperations: z.array(mockHcmOperationSchema).optional(),
+  invalidResponseOperations: z.array(mockHcmOperationSchema).optional(),
+  injectMalformedSnapshotRow: booleanFromUnknown().optional(),
+});
+
 export class MockHcmScenarioDto {
-  @IsOptional()
-  @IsArray()
-  @IsIn(MockHcmOperations, { each: true })
+  public static readonly schema = mockHcmScenarioSchema;
+
   public unavailableOperations?: (typeof MockHcmOperations)[number][];
-
-  @IsOptional()
-  @IsArray()
-  @IsIn(MockHcmOperations, { each: true })
   public invalidResponseOperations?: (typeof MockHcmOperations)[number][];
-
-  @IsOptional()
-  @Type(() => Boolean)
-  @IsBoolean()
   public injectMalformedSnapshotRow?: boolean;
 }

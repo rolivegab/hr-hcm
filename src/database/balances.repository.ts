@@ -28,8 +28,8 @@ export class BalancesRepository {
   public constructor(private readonly databaseService: DatabaseService) {}
 
   public list(filters?: {
-    employeeId?: string;
-    locationId?: string;
+    employeeId?: string | undefined;
+    locationId?: string | undefined;
   }): BalanceRecord[] {
     const clauses: string[] = [];
     const params: Record<string, string> = {};

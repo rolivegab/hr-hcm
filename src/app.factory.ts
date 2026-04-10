@@ -1,4 +1,4 @@
-import { ValidationPipe } from '@nestjs/common';
+import { ZodValidationPipe } from './shared/zod-validation.js';
 import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 
@@ -12,13 +12,7 @@ export async function createReadyOnApp(
     logger: false,
   });
 
-  app.useGlobalPipes(
-    new ValidationPipe({
-      transform: true,
-      whitelist: true,
-      forbidNonWhitelisted: true,
-    }),
-  );
+  app.useGlobalPipes(new ZodValidationPipe());
 
   return app;
 }

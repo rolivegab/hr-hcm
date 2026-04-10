@@ -1,21 +1,21 @@
-import { Type } from 'class-transformer';
-import { IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { z } from 'zod';
+
+import { booleanFromUnknown } from '../../shared/zod-validation.js';
+
+export const createTimeOffRequestSchema = z.object({
+  employeeId: z.string().trim().min(1, 'employeeId is required.'),
+  locationId: z.string().trim().min(1, 'locationId is required.'),
+  amount: z.coerce
+    .number()
+    .positive('amount must be greater than 0.'),
+  validateWithHcm: booleanFromUnknown().optional(),
+});
 
 export class CreateTimeOffRequestDto {
-  @IsString()
-  @IsNotEmpty()
+  public static readonly schema = createTimeOffRequestSchema;
+
   public employeeId!: string;
-
-  @IsString()
-  @IsNotEmpty()
   public locationId!: string;
-
-  @Type(() => Number)
-  @IsNumber({ allowNaN: false, allowInfinity: false })
-  @Min(0.01)
   public amount!: number;
-
-  @IsOptional()
-  @IsBoolean()
   public validateWithHcm?: boolean;
 }

@@ -1,6 +1,7 @@
-import { ValidationPipe, type INestApplication } from '@nestjs/common';
+import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 
+import { ZodValidationPipe } from '../shared/zod-validation.js';
 import { MockHcmModule } from './mock-hcm.module.js';
 
 export async function createMockHcmApp(): Promise<INestApplication> {
@@ -8,13 +9,7 @@ export async function createMockHcmApp(): Promise<INestApplication> {
     logger: false,
   });
 
-  app.useGlobalPipes(
-    new ValidationPipe({
-      transform: true,
-      whitelist: true,
-      forbidNonWhitelisted: true,
-    }),
-  );
+  app.useGlobalPipes(new ZodValidationPipe());
 
   return app;
 }

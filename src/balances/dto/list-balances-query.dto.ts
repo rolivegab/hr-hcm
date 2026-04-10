@@ -1,11 +1,13 @@
-import { IsOptional, IsString } from 'class-validator';
+import { z } from 'zod';
+
+export const listBalancesQuerySchema = z.object({
+  employeeId: z.string().trim().min(1).optional(),
+  locationId: z.string().trim().min(1).optional(),
+});
 
 export class ListBalancesQueryDto {
-  @IsOptional()
-  @IsString()
-  public employeeId?: string;
+  public static readonly schema = listBalancesQuerySchema;
 
-  @IsOptional()
-  @IsString()
+  public employeeId?: string;
   public locationId?: string;
 }
