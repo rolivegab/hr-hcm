@@ -9,7 +9,7 @@ export const mockBalanceSchema = z.object({
     .number()
     .min(0, 'balance must be greater than or equal to 0.'),
   updatedAt: z.iso.datetime().optional(),
-  sourceVersion: z.string().trim().min(1).optional(),
+  sourceVersion: z.coerce.number().int().positive().optional(),
 });
 
 export const upsertMockBalancesSchema = z.object({
@@ -25,7 +25,7 @@ export class MockBalanceDto {
   public locationName!: string;
   public balance!: number;
   public updatedAt?: string;
-  public sourceVersion?: string;
+  public sourceVersion?: number;
 }
 
 export class UpsertMockBalancesDto {

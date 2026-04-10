@@ -9,13 +9,14 @@ import { TimeOffRequestsRepository } from './database/time-off-requests.reposito
 import { HcmClient } from './hcm/hcm.client.js';
 import { TimeOffController } from './time-off/time-off.controller.js';
 import { TimeOffService } from './time-off/time-off.service.js';
+import { HcmWebhooksController } from './webhooks/hcm-webhooks.controller.js';
 
 @Module({})
 export class AppModule {
   public static register(config: AppConfig): DynamicModule {
     return {
       module: AppModule,
-      controllers: [BalancesController, TimeOffController],
+      controllers: [BalancesController, TimeOffController, HcmWebhooksController],
       providers: [
         { provide: APP_CONFIG, useValue: config },
         DatabaseService,

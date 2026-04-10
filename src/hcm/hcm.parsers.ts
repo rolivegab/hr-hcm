@@ -29,7 +29,10 @@ export function parseHcmBalanceSnapshot(
     typeof locationName !== 'string' ||
     typeof balance !== 'number' ||
     Number.isNaN(balance) ||
-    typeof updatedAt !== 'string'
+    typeof updatedAt !== 'string' ||
+    typeof sourceVersion !== 'number' ||
+    !Number.isInteger(sourceVersion) ||
+    sourceVersion <= 0
   ) {
     throw new HcmInvalidResponseError(
       operation,
@@ -44,8 +47,6 @@ export function parseHcmBalanceSnapshot(
     locationName,
     balance,
     updatedAt,
-    ...(typeof sourceVersion === 'string' || sourceVersion === null
-      ? { sourceVersion }
-      : {}),
+    sourceVersion,
   };
 }

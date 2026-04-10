@@ -1,4 +1,4 @@
-import { NestFactory } from '@nestjs/core';
+import { NestFactory, Reflector } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 
 import { AppModule } from './app.module.js';
@@ -14,7 +14,7 @@ export async function createReadyOnApp(
   });
 
   app.useGlobalPipes(new ZodValidationPipe());
-  app.useGlobalGuards(new EmployeeHeaderGuard());
+  app.useGlobalGuards(new EmployeeHeaderGuard(app.get(Reflector)));
 
   return app;
 }

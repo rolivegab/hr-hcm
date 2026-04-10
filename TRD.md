@@ -18,6 +18,12 @@ perform login or token validation itself. Instead, it requires a trusted
 `X-Employee-Id` header on every ReadyOn API request and uses that header for
 employee-level authorization.
 
+ReadyOn also accepts versioned HCM balance webhooks. These webhook endpoints are trusted
+system-to-system integration paths and are not protected by `X-Employee-Id`. To prevent
+out-of-order overwrites, webhook updates are only applied when their `sourceVersion` is
+newer than the currently stored HCM version for the same `(employeeId, locationId)`
+scope.
+
 ## 2. Goals
 
 - Manage the time-off request lifecycle through REST endpoints.
@@ -43,6 +49,8 @@ employee-level authorization.
 - HCM client using HTTP `fetch`
 - Global request guard requiring `X-Employee-Id` on all ReadyOn endpoints
 - Employee-scoped authorization checks on request and balance operations
+- Public HCM webhook endpoint for near-real-time balance updates
+- Version-aware webhook application to reject stale or duplicate events
 
 ### Mock HCM service
 
@@ -75,7 +83,7 @@ employee-level authorization.
 - `version`
 - `syncedAt`
 - `hcmUpdatedAt`
-- `sourceVersion`
+- `sourceVersion` as the latest HCM-applied version number
 - `status` with `SYNCED` or `DRIFTED`
 
 ### TimeOffRequest
@@ -148,6 +156,10 @@ mutated.
   - authorization: only balances for `X-Employee-Id` are returned
 - `POST /balances/sync`
   - authorization: reconciles and returns only balance rows for `X-Employee-Id`
+- `POST /webhooks/hcm/balances`
+  - public system endpoint used by HCM
+  - body: `events[]` of versioned balance updates
+  - ordering rule: apply only when `sourceVersion` is newer than the stored version
 
 ### Mock HCM service
 
@@ -166,6 +178,7 @@ mutated.
 - Create may optionally validate against HCM.
 - Approval always attempts HCM deduction.
 - Approved cancellation always attempts HCM restoration.
+- HCM may also push balance changes to ReadyOn through versioned webhooks.
 
 ### Batch
 
@@ -181,6 +194,8 @@ mutated.
 - A successful batch sync moves balances back to `SYNCED`.
 - Employee-triggered sync is scoped to the authenticated employee and does not return
   balances for other employees.
+- Webhook updates are applied only if `incoming.sourceVersion > stored.sourceVersion`.
+- Older or duplicate webhook versions are ignored to prevent out-of-order corruption.
 
 ## 9. Failure Handling
 
@@ -205,6 +220,13 @@ mutated.
 - Valid rows are processed.
 - Invalid rows are reported in the sync response.
 
+### Out-of-order webhook delivery
+
+- ReadyOn accepts that webhook delivery may be delayed, duplicated, or reordered.
+- Each webhook event carries a monotonically increasing `sourceVersion`.
+- ReadyOn ignores stale or duplicate webhook events for a balance scope when the incoming
+  version is not newer than the stored version.
+
 ### Missing identity header
 
 - ReadyOn returns `401` when `X-Employee-Id` is missing.
@@ -225,6 +247,8 @@ The test suite uses Vitest and covers:
 - HCM unavailability and invalid response behavior
 - missing `X-Employee-Id` handling
 - employee-scoped authorization enforcement
+- public webhook ingestion
+- stale webhook version rejection
 
 Coverage is generated with `vitest --coverage`.
 
@@ -245,6 +269,12 @@ defensive balance checks are still required.
 
 Rejected because the prompt describes batch sync as the full corpus of balances. A current
 state snapshot is the simpler and better fit.
+
+### Blindly trust webhook arrival order
+
+Rejected because webhooks can arrive late, duplicated, or out of order. Version-aware
+application gives the system a safe way to accept fast push updates without allowing older
+HCM events to overwrite newer local state.
 
 ### Date conflict validation
 

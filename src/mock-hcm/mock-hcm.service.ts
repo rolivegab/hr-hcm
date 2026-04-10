@@ -171,8 +171,8 @@ export class MockHcmService {
     return this.scenario.invalidResponseOperations.includes(operation);
   }
 
-  private nextSourceVersion(): string {
-    const version = `mock-${this.sequence}`;
+  private nextSourceVersion(): number {
+    const version = this.sequence;
     this.sequence += 1;
     return version;
   }

@@ -25,7 +25,7 @@ export interface BalanceRecord {
   version: number;
   syncedAt: string | null;
   hcmUpdatedAt: string | null;
-  sourceVersion: string | null;
+  sourceVersion: number | null;
   status: BalanceStatus;
   createdAt: string;
   updatedAt: string;
@@ -51,7 +51,20 @@ export interface HcmBalanceSnapshot {
   locationName: string;
   balance: number;
   updatedAt: string;
-  sourceVersion?: string | null;
+  sourceVersion: number;
+}
+
+export interface HcmBalanceWebhookResult {
+  processed: number;
+  applied: number;
+  ignored: number;
+  items: BalanceRecord[];
+  ignoredItems: Array<{
+    employeeId: string;
+    locationId: string;
+    sourceVersion: number;
+    reason: 'stale_or_duplicate_version';
+  }>;
 }
 
 export interface BalanceSyncResult {

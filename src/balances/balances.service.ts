@@ -12,7 +12,11 @@ import {
   HcmInvalidResponseError,
   HcmUnavailableError,
 } from '../hcm/hcm.types.js';
-import type { BalanceSyncResult } from '../shared/domain.js';
+import type {
+  BalanceSyncResult,
+  HcmBalanceSnapshot,
+  HcmBalanceWebhookResult,
+} from '../shared/domain.js';
 
 @Injectable()
 export class BalancesService {
@@ -91,6 +95,36 @@ export class BalancesService {
       failed: errors.length,
       errors,
       items: syncedItems,
+    };
+  }
+
+  public applyHcmBalanceWebhook(
+    events: HcmBalanceSnapshot[],
+  ): HcmBalanceWebhookResult {
+    const items = [];
+    const ignoredItems: HcmBalanceWebhookResult['ignoredItems'] = [];
+
+    for (const event of events) {
+      const outcome = this.balancesRepository.applyWebhookBalance(event);
+      if (outcome.applied) {
+        items.push(outcome.balance);
+        continue;
+      }
+
+      ignoredItems.push({
+        employeeId: event.employeeId,
+        locationId: event.locationId,
+        sourceVersion: event.sourceVersion,
+        reason: 'stale_or_duplicate_version',
+      });
+    }
+
+    return {
+      processed: events.length,
+      applied: items.length,
+      ignored: ignoredItems.length,
+      items,
+      ignoredItems,
     };
   }
 }

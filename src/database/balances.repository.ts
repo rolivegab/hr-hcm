@@ -17,7 +17,7 @@ interface BalanceRow {
   version: number;
   synced_at: string | null;
   hcm_updated_at: string | null;
-  source_version: string | null;
+  source_version: number | null;
   status: string;
   created_at: string;
   updated_at: string;
@@ -105,188 +105,41 @@ export class BalancesRepository {
   }
 
   public upsertAuthoritativeBalance(snapshot: HcmBalanceSnapshot): BalanceRecord {
-    const timestamp = nowIso();
-
-    this.databaseService.transaction(() => {
-      this.databaseService.connection
-        .prepare(
-          `
-            INSERT INTO employees (id, name, created_at, updated_at)
-            VALUES (@employeeId, @employeeName, @timestamp, @timestamp)
-            ON CONFLICT(id) DO UPDATE SET
-              name = excluded.name,
-              updated_at = excluded.updated_at
-          `,
-        )
-        .run({
-          employeeId: snapshot.employeeId,
-          employeeName: snapshot.employeeName,
-          timestamp,
-        });
-
-      this.databaseService.connection
-        .prepare(
-          `
-            INSERT INTO locations (id, name, created_at, updated_at)
-            VALUES (@locationId, @locationName, @timestamp, @timestamp)
-            ON CONFLICT(id) DO UPDATE SET
-              name = excluded.name,
-              updated_at = excluded.updated_at
-          `,
-        )
-        .run({
-          locationId: snapshot.locationId,
-          locationName: snapshot.locationName,
-          timestamp,
-        });
-
-      this.databaseService.connection
-        .prepare(
-          `
-            INSERT INTO balances (
-              employee_id,
-              location_id,
-              balance,
-              version,
-              synced_at,
-              hcm_updated_at,
-              source_version,
-              status,
-              created_at,
-              updated_at
-            )
-            VALUES (
-              @employeeId,
-              @locationId,
-              @balance,
-              1,
-              @timestamp,
-              @hcmUpdatedAt,
-              @sourceVersion,
-              @status,
-              @timestamp,
-              @timestamp
-            )
-            ON CONFLICT(employee_id, location_id) DO UPDATE SET
-              balance = excluded.balance,
-              version = balances.version + 1,
-              synced_at = excluded.synced_at,
-              hcm_updated_at = excluded.hcm_updated_at,
-              source_version = excluded.source_version,
-              status = excluded.status,
-              updated_at = excluded.updated_at
-          `,
-        )
-        .run({
-          employeeId: snapshot.employeeId,
-          locationId: snapshot.locationId,
-          balance: snapshot.balance,
-          timestamp,
-          hcmUpdatedAt: snapshot.updatedAt,
-          sourceVersion: snapshot.sourceVersion ?? null,
-          status: BalanceStatuses.Synced,
-        });
+    return this.persistAuthoritativeBalance(snapshot, {
+      status: BalanceStatuses.Synced,
+      syncedAt: nowIso(),
     });
-
-    const balance = this.findByScope(snapshot.employeeId, snapshot.locationId);
-    if (!balance) {
-      throw new Error('Balance upsert failed unexpectedly.');
-    }
-
-    return balance;
   }
 
-  public markDrifted(
+  public applyWebhookBalance(
     snapshot: HcmBalanceSnapshot,
-  ): BalanceRecord {
-    const timestamp = nowIso();
-
-    this.databaseService.transaction(() => {
-      this.databaseService.connection
-        .prepare(
-          `
-            INSERT INTO employees (id, name, created_at, updated_at)
-            VALUES (@employeeId, @employeeName, @timestamp, @timestamp)
-            ON CONFLICT(id) DO UPDATE SET
-              name = excluded.name,
-              updated_at = excluded.updated_at
-          `,
-        )
-        .run({
-          employeeId: snapshot.employeeId,
-          employeeName: snapshot.employeeName,
-          timestamp,
-        });
-
-      this.databaseService.connection
-        .prepare(
-          `
-            INSERT INTO locations (id, name, created_at, updated_at)
-            VALUES (@locationId, @locationName, @timestamp, @timestamp)
-            ON CONFLICT(id) DO UPDATE SET
-              name = excluded.name,
-              updated_at = excluded.updated_at
-          `,
-        )
-        .run({
-          locationId: snapshot.locationId,
-          locationName: snapshot.locationName,
-          timestamp,
-        });
-
-      this.databaseService.connection
-        .prepare(
-          `
-            INSERT INTO balances (
-              employee_id,
-              location_id,
-              balance,
-              version,
-              synced_at,
-              hcm_updated_at,
-              source_version,
-              status,
-              created_at,
-              updated_at
-            )
-            VALUES (
-              @employeeId,
-              @locationId,
-              @balance,
-              1,
-              NULL,
-              @hcmUpdatedAt,
-              @sourceVersion,
-              @status,
-              @timestamp,
-              @timestamp
-            )
-            ON CONFLICT(employee_id, location_id) DO UPDATE SET
-              balance = excluded.balance,
-              version = balances.version + 1,
-              hcm_updated_at = excluded.hcm_updated_at,
-              source_version = excluded.source_version,
-              status = excluded.status,
-              updated_at = excluded.updated_at
-          `,
-        )
-        .run({
-          employeeId: snapshot.employeeId,
-          locationId: snapshot.locationId,
-          balance: snapshot.balance,
-          timestamp,
-          hcmUpdatedAt: snapshot.updatedAt,
-          sourceVersion: snapshot.sourceVersion ?? null,
-          status: BalanceStatuses.Drifted,
-        });
-    });
-
-    const balance = this.findByScope(snapshot.employeeId, snapshot.locationId);
-    if (!balance) {
-      throw new Error('Balance drift reconciliation failed unexpectedly.');
+  ): { applied: boolean; balance: BalanceRecord } {
+    const current = this.findByScope(snapshot.employeeId, snapshot.locationId);
+    if (
+      current &&
+      current.sourceVersion !== null &&
+      snapshot.sourceVersion <= current.sourceVersion
+    ) {
+      return {
+        applied: false,
+        balance: current,
+      };
     }
 
-    return balance;
+    return {
+      applied: true,
+      balance: this.persistAuthoritativeBalance(snapshot, {
+        status: BalanceStatuses.Synced,
+        syncedAt: nowIso(),
+      }),
+    };
+  }
+
+  public markDrifted(snapshot: HcmBalanceSnapshot): BalanceRecord {
+    return this.persistAuthoritativeBalance(snapshot, {
+      status: BalanceStatuses.Drifted,
+      syncedAt: null,
+    });
   }
 
   public adjustBalance(
@@ -331,6 +184,105 @@ export class BalancesRepository {
     }
 
     return updated;
+  }
+
+  private persistAuthoritativeBalance(
+    snapshot: HcmBalanceSnapshot,
+    options: {
+      status: (typeof BalanceStatuses)[keyof typeof BalanceStatuses];
+      syncedAt: string | null;
+    },
+  ): BalanceRecord {
+    const timestamp = nowIso();
+
+    this.databaseService.transaction(() => {
+      this.databaseService.connection
+        .prepare(
+          `
+            INSERT INTO employees (id, name, created_at, updated_at)
+            VALUES (@employeeId, @employeeName, @timestamp, @timestamp)
+            ON CONFLICT(id) DO UPDATE SET
+              name = excluded.name,
+              updated_at = excluded.updated_at
+          `,
+        )
+        .run({
+          employeeId: snapshot.employeeId,
+          employeeName: snapshot.employeeName,
+          timestamp,
+        });
+
+      this.databaseService.connection
+        .prepare(
+          `
+            INSERT INTO locations (id, name, created_at, updated_at)
+            VALUES (@locationId, @locationName, @timestamp, @timestamp)
+            ON CONFLICT(id) DO UPDATE SET
+              name = excluded.name,
+              updated_at = excluded.updated_at
+          `,
+        )
+        .run({
+          locationId: snapshot.locationId,
+          locationName: snapshot.locationName,
+          timestamp,
+        });
+
+      this.databaseService.connection
+        .prepare(
+          `
+            INSERT INTO balances (
+              employee_id,
+              location_id,
+              balance,
+              version,
+              synced_at,
+              hcm_updated_at,
+              source_version,
+              status,
+              created_at,
+              updated_at
+            )
+            VALUES (
+              @employeeId,
+              @locationId,
+              @balance,
+              1,
+              @syncedAt,
+              @hcmUpdatedAt,
+              @sourceVersion,
+              @status,
+              @timestamp,
+              @timestamp
+            )
+            ON CONFLICT(employee_id, location_id) DO UPDATE SET
+              balance = excluded.balance,
+              version = balances.version + 1,
+              synced_at = excluded.synced_at,
+              hcm_updated_at = excluded.hcm_updated_at,
+              source_version = excluded.source_version,
+              status = excluded.status,
+              updated_at = excluded.updated_at
+          `,
+        )
+        .run({
+          employeeId: snapshot.employeeId,
+          locationId: snapshot.locationId,
+          balance: snapshot.balance,
+          timestamp,
+          syncedAt: options.syncedAt,
+          hcmUpdatedAt: snapshot.updatedAt,
+          sourceVersion: snapshot.sourceVersion,
+          status: options.status,
+        });
+    });
+
+    const balance = this.findByScope(snapshot.employeeId, snapshot.locationId);
+    if (!balance) {
+      throw new Error('Balance persistence failed unexpectedly.');
+    }
+
+    return balance;
   }
 }
 

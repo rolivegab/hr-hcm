@@ -97,7 +97,7 @@ Each balance record must support reconciliation metadata, such as one or more of
 - `updatedAt`
 - `syncedAt`
 - `version`
-- `sourceVersion`
+- `sourceVersion` as the latest HCM-applied version number
 
 ### Request model expectations
 
@@ -195,6 +195,7 @@ Used for:
 - reading current balance for a specific employee/location
 - validating a requested deduction
 - pushing time-off balance mutations to HCM
+- receiving versioned HCM webhook updates for near-real-time balance changes
 
 Important:
 
@@ -242,6 +243,13 @@ The batch endpoint is not expected to return:
 
 ReadyOn must store its own request history locally.
 
+### Webhook ordering rule
+
+If HCM balance webhooks are used, each webhook payload must include a monotonic
+`sourceVersion`. ReadyOn must only apply a webhook update when the incoming
+`sourceVersion` is newer than the currently stored version for the same
+`(employeeId, locationId)` scope. Older or duplicate versions must be ignored.
+
 ## Reconciliation Strategy
 
 Agents must document and implement a reconciliation strategy in which HCM is authoritative
@@ -273,6 +281,7 @@ The service must expose REST endpoints equivalent to the following:
 - `POST /time-off/:id/cancel`
 - `GET /balances`
 - `POST /balances/sync`
+- `POST /webhooks/hcm/balances`
 
 The TRD must define request and response contracts for these endpoints, including:
 

@@ -55,7 +55,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         version INTEGER NOT NULL DEFAULT 0,
         synced_at TEXT,
         hcm_updated_at TEXT,
-        source_version TEXT,
+        source_version INTEGER,
         status TEXT NOT NULL DEFAULT 'SYNCED',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
