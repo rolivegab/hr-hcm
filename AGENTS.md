@@ -45,6 +45,27 @@ The take-home explicitly favors agentic development. Treat tests and specificati
 first-class artifacts. Implementation should follow the TRD and the test suite, not the
 other way around.
 
+## Authentication Model
+
+Authentication is assumed to happen upstream. ReadyOn does not perform login or token
+validation locally.
+
+Use a single authenticated principal plus role claims:
+
+- `X-User-Id`
+- `X-User-Roles`
+
+Do not model employee and manager as separate identity headers.
+
+Authorization expectations:
+
+- employees create requests for themselves and read only their own balances
+- managers approve and reject requests
+- cancellation may be performed by the request-owning employee or a manager
+
+For employee-scoped actions, assume the employee actor's `X-User-Id` matches the target
+`employeeId`.
+
 ## System Ownership Model
 
 The system is split into two responsibility domains.

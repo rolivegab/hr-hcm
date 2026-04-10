@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import request, { type Test } from 'supertest';
 
+import { UserRoles, type UserRole } from '../../src/auth/authenticated-request.js';
 import { createReadyOnApp } from '../../src/app.factory.js';
 import { createMockHcmApp } from '../../src/mock-hcm/app.factory.js';
 import { MockHcmService } from '../../src/mock-hcm/mock-hcm.service.js';
@@ -67,8 +68,39 @@ export function asEmployee(
   get: (url: string) => Test;
   post: (url: string) => Test;
 } {
+  return asUser(client, employeeId, [UserRoles.Employee]);
+}
+
+export function asManager(
+  client: ReturnType<typeof request>,
+  userId = 'MGR-1',
+): {
+  get: (url: string) => Test;
+  post: (url: string) => Test;
+} {
+  return asUser(client, userId, [UserRoles.Manager]);
+}
+
+export function asUser(
+  client: ReturnType<typeof request>,
+  userId: string,
+  roles: UserRole[],
+): {
+  get: (url: string) => Test;
+  post: (url: string) => Test;
+} {
+  const roleHeader = roles.join(',');
+
   return {
-    get: (url: string) => client.get(url).set('X-Employee-Id', employeeId),
-    post: (url: string) => client.post(url).set('X-Employee-Id', employeeId),
+    get: (url: string) =>
+      client
+        .get(url)
+        .set('X-User-Id', userId)
+        .set('X-User-Roles', roleHeader),
+    post: (url: string) =>
+      client
+        .post(url)
+        .set('X-User-Id', userId)
+        .set('X-User-Roles', roleHeader),
   };
 }

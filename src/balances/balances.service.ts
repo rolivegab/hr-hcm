@@ -5,6 +5,10 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 
+import {
+  UserRoles,
+  type AuthenticatedUser,
+} from '../auth/authenticated-request.js';
 import { BalancesRepository } from '../database/balances.repository.js';
 import { HcmClient } from '../hcm/hcm.client.js';
 import { parseHcmBalanceSnapshot } from '../hcm/hcm.parsers.js';
@@ -26,25 +30,29 @@ export class BalancesService {
   ) {}
 
   public listBalances(
-    authEmployeeId: string,
+    user: AuthenticatedUser,
     filters?: {
       employeeId?: string | undefined;
       locationId?: string | undefined;
     },
   ) {
-    if (filters?.employeeId && filters.employeeId !== authEmployeeId) {
+    this.assertEmployeeRole(user);
+
+    if (filters?.employeeId && filters.employeeId !== user.userId) {
       throw new ForbiddenException(
         'Employees can only retrieve their own balances.',
       );
     }
 
     return this.balancesRepository.list({
-      employeeId: authEmployeeId,
+      employeeId: user.userId,
       locationId: filters?.locationId,
     });
   }
 
-  public async syncBalances(authEmployeeId: string): Promise<BalanceSyncResult> {
+  public async syncBalances(user: AuthenticatedUser): Promise<BalanceSyncResult> {
+    this.assertEmployeeRole(user);
+
     let snapshot;
 
     try {
@@ -69,7 +77,7 @@ export class BalancesService {
         }
 
         const candidate = row as { employeeId?: unknown };
-        return candidate.employeeId === authEmployeeId;
+        return candidate.employeeId === user.userId;
       });
 
     const syncedItems = [];
@@ -126,5 +134,11 @@ export class BalancesService {
       items,
       ignoredItems,
     };
+  }
+
+  private assertEmployeeRole(user: AuthenticatedUser): void {
+    if (!user.roles.includes(UserRoles.Employee)) {
+      throw new ForbiddenException('Only employees can retrieve balances.');
+    }
   }
 }

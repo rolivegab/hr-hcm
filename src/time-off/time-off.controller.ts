@@ -1,6 +1,8 @@
 import { Body, Controller, Param, Post } from '@nestjs/common';
 
-import { CurrentEmployeeId } from '../auth/current-employee-id.decorator.js';
+import { CurrentUser } from '../auth/current-user.decorator.js';
+import { UserRoles, type AuthenticatedUser } from '../auth/authenticated-request.js';
+import { Roles } from '../auth/roles.decorator.js';
 import { CreateTimeOffRequestDto } from './dto/create-time-off-request.dto.js';
 import { TimeOffService } from './time-off.service.js';
 
@@ -8,35 +10,39 @@ import { TimeOffService } from './time-off.service.js';
 export class TimeOffController {
   public constructor(private readonly timeOffService: TimeOffService) {}
 
+  @Roles(UserRoles.Employee)
   @Post()
   public createRequest(
-    @CurrentEmployeeId() employeeId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Body() body: CreateTimeOffRequestDto,
   ) {
-    return this.timeOffService.createRequest(employeeId, body);
+    return this.timeOffService.createRequest(user, body);
   }
 
+  @Roles(UserRoles.Manager)
   @Post(':id/approve')
   public approveRequest(
-    @CurrentEmployeeId() employeeId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    return this.timeOffService.approveRequest(employeeId, id);
+    return this.timeOffService.approveRequest(user, id);
   }
 
+  @Roles(UserRoles.Manager)
   @Post(':id/reject')
   public rejectRequest(
-    @CurrentEmployeeId() employeeId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    return this.timeOffService.rejectRequest(employeeId, id);
+    return this.timeOffService.rejectRequest(user, id);
   }
 
+  @Roles(UserRoles.Employee, UserRoles.Manager)
   @Post(':id/cancel')
   public cancelRequest(
-    @CurrentEmployeeId() employeeId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    return this.timeOffService.cancelRequest(employeeId, id);
+    return this.timeOffService.cancelRequest(user, id);
   }
 }

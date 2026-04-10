@@ -3,6 +3,7 @@ import { signHcmWebhookPayload } from '../src/shared/hcm-webhook-signature.js';
 
 import {
   asEmployee,
+  asManager,
   closeApps,
   startMockHcmApp,
   startReadyOnApp,
@@ -12,11 +13,13 @@ describe('balances sync', () => {
   let mockHcm: Awaited<ReturnType<typeof startMockHcmApp>>;
   let readyOn: Awaited<ReturnType<typeof startReadyOnApp>>;
   let employeeClient: ReturnType<typeof asEmployee>;
+  let managerClient: ReturnType<typeof asManager>;
 
   beforeEach(async () => {
     mockHcm = await startMockHcmApp();
     readyOn = await startReadyOnApp(mockHcm.baseUrl);
     employeeClient = asEmployee(readyOn.client, 'EMP-1');
+    managerClient = asManager(readyOn.client);
   });
 
   afterEach(async () => {
@@ -103,6 +106,14 @@ describe('balances sync', () => {
 
     expect(response.body.message).toBe(
       'Employees can only retrieve their own balances.',
+    );
+  });
+
+  it('forbids managers from retrieving employee balance views', async () => {
+    const response = await managerClient.get('/balances').expect(403);
+
+    expect(response.body.message).toBe(
+      'This endpoint requires one of the following roles: employee.',
     );
   });
 

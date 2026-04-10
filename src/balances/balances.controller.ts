@@ -1,6 +1,8 @@
 import { Controller, Get, Post, Query } from '@nestjs/common';
 
-import { CurrentEmployeeId } from '../auth/current-employee-id.decorator.js';
+import { CurrentUser } from '../auth/current-user.decorator.js';
+import { UserRoles, type AuthenticatedUser } from '../auth/authenticated-request.js';
+import { Roles } from '../auth/roles.decorator.js';
 import { ListBalancesQueryDto } from './dto/list-balances-query.dto.js';
 import { BalancesService } from './balances.service.js';
 
@@ -8,18 +10,20 @@ import { BalancesService } from './balances.service.js';
 export class BalancesController {
   public constructor(private readonly balancesService: BalancesService) {}
 
+  @Roles(UserRoles.Employee)
   @Get()
   public listBalances(
-    @CurrentEmployeeId() employeeId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListBalancesQueryDto,
   ) {
     return {
-      items: this.balancesService.listBalances(employeeId, query),
+      items: this.balancesService.listBalances(user, query),
     };
   }
 
+  @Roles(UserRoles.Employee)
   @Post('sync')
-  public syncBalances(@CurrentEmployeeId() employeeId: string) {
-    return this.balancesService.syncBalances(employeeId);
+  public syncBalances(@CurrentUser() user: AuthenticatedUser) {
+    return this.balancesService.syncBalances(user);
   }
 }

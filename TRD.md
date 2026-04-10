@@ -14,12 +14,14 @@ take-home prompt focuses on balance integrity and synchronization, not calendar 
 rules.
 
 This implementation also assumes authentication happens upstream. The service does not
-perform login or token validation itself. Instead, it requires a trusted
-`X-Employee-Id` header on every ReadyOn API request and uses that header for
-employee-level authorization.
+perform login or token validation itself. Instead, it requires trusted
+`X-User-Id` and `X-User-Roles` headers on every ReadyOn API request. The service uses a
+single authenticated principal plus role claims, not separate employee and manager
+identity headers. Employees are limited to their own resource scope. Managers are
+authorized for approval and rejection workflows.
 
 ReadyOn also accepts versioned HCM balance webhooks. These webhook endpoints are trusted
-system-to-system integration paths and are not protected by `X-Employee-Id`. Trust is
+system-to-system integration paths and are not protected by ReadyOn user headers. Trust is
 established through an explicit subscription flow: ReadyOn creates the webhook
 subscription in HCM, HCM returns a subscription identifier and signing secret, ReadyOn
 stores both, and all later webhook deliveries must present a valid signature. To prevent
@@ -49,8 +51,8 @@ newer than the currently stored HCM version for the same `(employeeId, locationI
 - SQLite persistence through `better-sqlite3`
 - Local repositories for balances and time-off requests
 - HCM client using HTTP `fetch`
-- Global request guard requiring `X-Employee-Id` on all ReadyOn endpoints
-- Employee-scoped authorization checks on request and balance operations
+- Global request guard requiring `X-User-Id` and `X-User-Roles` on ReadyOn endpoints
+- Role-aware authorization checks for employee and manager personas
 - Outbound webhook subscription registration from ReadyOn to HCM
 - Public HCM webhook endpoint for near-real-time balance updates
 - Stored HCM subscription secret and identifier for webhook verification
@@ -104,14 +106,18 @@ newer than the currently stored HCM version for the same `(employeeId, locationI
 
 ## 6. Request Lifecycle
 
-All ReadyOn lifecycle operations require `X-Employee-Id`. The authenticated employee in
-the header must match the employee scope of the request being created, retrieved, or
-mutated.
+All ReadyOn lifecycle operations require `X-User-Id` and `X-User-Roles`.
+
+- `X-User-Id` identifies the authenticated actor.
+- `X-User-Roles` is a comma-separated role list such as `employee` or `manager`.
+- For employee-scoped actions, the implementation assumes an employee actor's `X-User-Id`
+  matches the target `employeeId`.
 
 ### Create request
 
 - Requires an existing local balance for the employee/location scope.
-- Requires body `employeeId` to match `X-Employee-Id`.
+- Requires the actor to have the `employee` role.
+- Requires body `employeeId` to match `X-User-Id`.
 - Rejects if local balance is insufficient.
 - Optionally validates against HCM in real time through `validateWithHcm`.
 - Does not deduct balance at creation time.
@@ -120,7 +126,7 @@ mutated.
 ### Approve request
 
 - Only `PENDING` requests are approvable.
-- The request must belong to the employee in `X-Employee-Id`.
+- Requires the actor to have the `manager` role.
 - Repeated approval is treated as idempotent and does not double deduct.
 - Revalidates with HCM by attempting the authoritative deduction.
 - On success, deducts local balance and marks the request `APPROVED`.
@@ -130,7 +136,7 @@ mutated.
 ### Reject request
 
 - Only `PENDING` requests are rejectable.
-- The request must belong to the employee in `X-Employee-Id`.
+- Requires the actor to have the `manager` role.
 - Does not affect balance.
 - Repeated rejection is idempotent.
 
@@ -138,28 +144,32 @@ mutated.
 
 - `PENDING` cancellation simply marks the request `CANCELLED`.
 - `APPROVED` cancellation restores balance in HCM and locally.
-- The request must belong to the employee in `X-Employee-Id`.
+- Employee actors may cancel only their own requests.
+- Manager actors may cancel any request.
 - Repeated cancellation is idempotent.
 
 ## 7. API Contracts
 
 ### ReadyOn service
 
-- All ReadyOn endpoints require `X-Employee-Id`.
+- All ReadyOn endpoints require `X-User-Id` and `X-User-Roles`.
 - `POST /time-off`
   - body: `employeeId`, `locationId`, `amount`, optional `validateWithHcm`
-  - authorization: `body.employeeId` must equal `X-Employee-Id`
+  - authorization: requires `employee` role and `body.employeeId === X-User-Id`
 - `POST /time-off/:id/approve`
-  - authorization: request owner must equal `X-Employee-Id`
+  - authorization: requires `manager` role
 - `POST /time-off/:id/reject`
-  - authorization: request owner must equal `X-Employee-Id`
+  - authorization: requires `manager` role
 - `POST /time-off/:id/cancel`
-  - authorization: request owner must equal `X-Employee-Id`
+  - authorization: requires `employee` or `manager` role
+  - employee actors may cancel only their own requests
 - `GET /balances`
   - optional query: `employeeId`, `locationId`
-  - authorization: only balances for `X-Employee-Id` are returned
+  - authorization: requires `employee` role
+  - only balances for `X-User-Id` are returned
 - `POST /balances/sync`
-  - authorization: reconciles and returns only balance rows for `X-Employee-Id`
+  - authorization: requires `employee` role
+  - reconciles and returns only balance rows for `X-User-Id`
 - `POST /integrations/hcm/webhook-subscriptions`
   - authenticated ReadyOn endpoint that asks HCM to create a webhook subscription
   - builds callback URL from the current ReadyOn origin
@@ -245,14 +255,17 @@ mutated.
   ReadyOn.
 - Unsigned or invalidly signed webhook requests are rejected.
 
-### Missing identity header
+### Missing identity headers
 
-- ReadyOn returns `401` when `X-Employee-Id` is missing.
+- ReadyOn returns `401` when `X-User-Id` is missing.
+- ReadyOn returns `401` when `X-User-Roles` is missing.
 
-### Cross-employee access
+### Role or scope violations
 
 - ReadyOn returns `403` when an employee tries to access or mutate another employee's
   data.
+- ReadyOn returns `403` when an actor without the required role attempts a protected
+  operation, such as employee approval or manager-only approval/rejection.
 
 ## 10. Testing Strategy
 
@@ -263,8 +276,9 @@ The test suite uses Vitest and covers:
 - reconciliation tests with HCM drift
 - batch sync partial-failure tests
 - HCM unavailability and invalid response behavior
-- missing `X-Employee-Id` handling
+- missing auth header handling
 - employee-scoped authorization enforcement
+- manager-only approval and rejection enforcement
 - webhook subscription creation
 - public webhook ingestion
 - unsigned webhook rejection
@@ -302,6 +316,12 @@ Rejected because HCM should not need to know each ReadyOn instance ahead of time
 subscription flow allows ReadyOn to register its callback URL dynamically and receive a
 subscription-specific signing secret from HCM.
 
+### Separate employee and manager identity headers
+
+Rejected because identity and roles scale better than maintaining multiple principal
+headers. A single `X-User-Id` with `X-User-Roles` supports users who may eventually hold
+multiple roles and keeps authorization policy separate from identity representation.
+
 ### Date conflict validation
 
 Rejected as out of scope because the prompt never requires overlap validation and the main
@@ -310,5 +330,5 @@ problem being tested is balance consistency.
 ### Trust client-supplied identity headers directly
 
 Rejected for production use unless a trusted upstream gateway strips and injects the
-header. In this take-home, the service assumes `X-Employee-Id` is supplied by trusted
-infrastructure after authentication has already happened.
+headers. In this take-home, the service assumes `X-User-Id` and `X-User-Roles` are
+supplied by trusted infrastructure after authentication has already happened.

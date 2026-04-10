@@ -8,6 +8,10 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 
+import {
+  UserRoles,
+  type AuthenticatedUser,
+} from '../auth/authenticated-request.js';
 import { BalancesRepository } from '../database/balances.repository.js';
 import { DatabaseService } from '../database/database.service.js';
 import { TimeOffRequestsRepository } from '../database/time-off-requests.repository.js';
@@ -34,10 +38,10 @@ export class TimeOffService {
   ) {}
 
   public async createRequest(
-    authEmployeeId: string,
+    user: AuthenticatedUser,
     input: CreateTimeOffRequestDto,
   ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
-    this.assertEmployeeScope(authEmployeeId, input.employeeId);
+    this.assertCanCreateRequest(user, input.employeeId);
 
     const balance = this.balancesRepository.findByScope(
       input.employeeId,
@@ -76,11 +80,11 @@ export class TimeOffService {
   }
 
   public async approveRequest(
-    authEmployeeId: string,
+    user: AuthenticatedUser,
     id: string,
   ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
+    this.assertManager(user);
     const request = this.requireRequest(id);
-    this.assertRequestOwnership(authEmployeeId, request);
 
     if (request.status === RequestStatuses.Approved) {
       const existingBalance = this.requireBalance(request.employeeId, request.locationId);
@@ -131,11 +135,11 @@ export class TimeOffService {
   }
 
   public rejectRequest(
-    authEmployeeId: string,
+    user: AuthenticatedUser,
     id: string,
   ): { request: TimeOffRequestRecord; balance: BalanceRecord } {
+    this.assertManager(user);
     const request = this.requireRequest(id);
-    this.assertRequestOwnership(authEmployeeId, request);
     const balance = this.requireBalance(request.employeeId, request.locationId);
 
     if (request.status === RequestStatuses.Rejected) {
@@ -158,11 +162,11 @@ export class TimeOffService {
   }
 
   public async cancelRequest(
-    authEmployeeId: string,
+    user: AuthenticatedUser,
     id: string,
   ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
     const request = this.requireRequest(id);
-    this.assertRequestOwnership(authEmployeeId, request);
+    this.assertCanCancelRequest(user, request);
 
     if (request.status === RequestStatuses.Cancelled) {
       const currentBalance = this.requireBalance(request.employeeId, request.locationId);
@@ -216,24 +220,53 @@ export class TimeOffService {
     return { request: updatedRequest, balance: updatedBalance };
   }
 
-  private assertEmployeeScope(
-    authEmployeeId: string,
+  private assertCanCreateRequest(
+    user: AuthenticatedUser,
     employeeId: string,
   ): void {
-    if (authEmployeeId !== employeeId) {
+    if (!user.roles.includes(UserRoles.Employee)) {
+      throw new ForbiddenException(
+        'Only employees can create time-off requests.',
+      );
+    }
+
+    if (user.userId !== employeeId) {
       throw new ForbiddenException(
         'Employees can only create requests for themselves.',
       );
     }
   }
 
-  private assertRequestOwnership(
-    authEmployeeId: string,
+  private assertCanCancelRequest(
+    user: AuthenticatedUser,
     request: TimeOffRequestRecord,
   ): void {
-    if (authEmployeeId !== request.employeeId) {
+    if (user.roles.includes(UserRoles.Manager)) {
+      return;
+    }
+
+    if (
+      user.roles.includes(UserRoles.Employee) &&
+      user.userId === request.employeeId
+    ) {
+      return;
+    }
+
+    if (user.roles.includes(UserRoles.Employee)) {
       throw new ForbiddenException(
-        'Employees can only operate on their own requests.',
+        'Employees can only cancel their own requests.',
+      );
+    }
+
+    throw new ForbiddenException(
+      'Only employees or managers can cancel time-off requests.',
+    );
+  }
+
+  private assertManager(user: AuthenticatedUser): void {
+    if (!user.roles.includes(UserRoles.Manager)) {
+      throw new ForbiddenException(
+        'Only managers can approve or reject time-off requests.',
       );
     }
   }
