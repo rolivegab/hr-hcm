@@ -13,6 +13,11 @@ This implementation deliberately keeps date/time conflict detection out of scope
 take-home prompt focuses on balance integrity and synchronization, not calendar overlap
 rules.
 
+This implementation also assumes authentication happens upstream. The service does not
+perform login or token validation itself. Instead, it requires a trusted
+`X-Employee-Id` header on every ReadyOn API request and uses that header for
+employee-level authorization.
+
 ## 2. Goals
 
 - Manage the time-off request lifecycle through REST endpoints.
@@ -36,6 +41,8 @@ rules.
 - SQLite persistence through `better-sqlite3`
 - Local repositories for balances and time-off requests
 - HCM client using HTTP `fetch`
+- Global request guard requiring `X-Employee-Id` on all ReadyOn endpoints
+- Employee-scoped authorization checks on request and balance operations
 
 ### Mock HCM service
 
@@ -85,9 +92,14 @@ rules.
 
 ## 6. Request Lifecycle
 
+All ReadyOn lifecycle operations require `X-Employee-Id`. The authenticated employee in
+the header must match the employee scope of the request being created, retrieved, or
+mutated.
+
 ### Create request
 
 - Requires an existing local balance for the employee/location scope.
+- Requires body `employeeId` to match `X-Employee-Id`.
 - Rejects if local balance is insufficient.
 - Optionally validates against HCM in real time through `validateWithHcm`.
 - Does not deduct balance at creation time.
@@ -96,6 +108,7 @@ rules.
 ### Approve request
 
 - Only `PENDING` requests are approvable.
+- The request must belong to the employee in `X-Employee-Id`.
 - Repeated approval is treated as idempotent and does not double deduct.
 - Revalidates with HCM by attempting the authoritative deduction.
 - On success, deducts local balance and marks the request `APPROVED`.
@@ -105,6 +118,7 @@ rules.
 ### Reject request
 
 - Only `PENDING` requests are rejectable.
+- The request must belong to the employee in `X-Employee-Id`.
 - Does not affect balance.
 - Repeated rejection is idempotent.
 
@@ -112,20 +126,28 @@ rules.
 
 - `PENDING` cancellation simply marks the request `CANCELLED`.
 - `APPROVED` cancellation restores balance in HCM and locally.
+- The request must belong to the employee in `X-Employee-Id`.
 - Repeated cancellation is idempotent.
 
 ## 7. API Contracts
 
 ### ReadyOn service
 
+- All ReadyOn endpoints require `X-Employee-Id`.
 - `POST /time-off`
   - body: `employeeId`, `locationId`, `amount`, optional `validateWithHcm`
+  - authorization: `body.employeeId` must equal `X-Employee-Id`
 - `POST /time-off/:id/approve`
+  - authorization: request owner must equal `X-Employee-Id`
 - `POST /time-off/:id/reject`
+  - authorization: request owner must equal `X-Employee-Id`
 - `POST /time-off/:id/cancel`
+  - authorization: request owner must equal `X-Employee-Id`
 - `GET /balances`
   - optional query: `employeeId`, `locationId`
+  - authorization: only balances for `X-Employee-Id` are returned
 - `POST /balances/sync`
+  - authorization: reconciles and returns only balance rows for `X-Employee-Id`
 
 ### Mock HCM service
 
@@ -157,6 +179,8 @@ rules.
 - HCM wins for balance authority.
 - When local state is stale, local balances are reconciled and marked `DRIFTED`.
 - A successful batch sync moves balances back to `SYNCED`.
+- Employee-triggered sync is scoped to the authenticated employee and does not return
+  balances for other employees.
 
 ## 9. Failure Handling
 
@@ -181,6 +205,15 @@ rules.
 - Valid rows are processed.
 - Invalid rows are reported in the sync response.
 
+### Missing identity header
+
+- ReadyOn returns `401` when `X-Employee-Id` is missing.
+
+### Cross-employee access
+
+- ReadyOn returns `403` when an employee tries to access or mutate another employee's
+  data.
+
 ## 10. Testing Strategy
 
 The test suite uses Vitest and covers:
@@ -190,6 +223,8 @@ The test suite uses Vitest and covers:
 - reconciliation tests with HCM drift
 - batch sync partial-failure tests
 - HCM unavailability and invalid response behavior
+- missing `X-Employee-Id` handling
+- employee-scoped authorization enforcement
 
 Coverage is generated with `vitest --coverage`.
 
@@ -215,3 +250,9 @@ state snapshot is the simpler and better fit.
 
 Rejected as out of scope because the prompt never requires overlap validation and the main
 problem being tested is balance consistency.
+
+### Trust client-supplied identity headers directly
+
+Rejected for production use unless a trusted upstream gateway strips and injects the
+header. In this take-home, the service assumes `X-Employee-Id` is supplied by trusted
+infrastructure after authentication has already happened.

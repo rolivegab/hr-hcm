@@ -1,9 +1,10 @@
-import { ZodValidationPipe } from './shared/zod-validation.js';
 import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 
 import { AppModule } from './app.module.js';
+import { EmployeeHeaderGuard } from './auth/employee-header.guard.js';
 import type { AppConfig } from './config/app-config.js';
+import { ZodValidationPipe } from './shared/zod-validation.js';
 
 export async function createReadyOnApp(
   config: AppConfig,
@@ -13,6 +14,7 @@ export async function createReadyOnApp(
   });
 
   app.useGlobalPipes(new ZodValidationPipe());
+  app.useGlobalGuards(new EmployeeHeaderGuard());
 
   return app;
 }

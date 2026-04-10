@@ -1,6 +1,7 @@
 import {
   BadGatewayException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
@@ -33,8 +34,11 @@ export class TimeOffService {
   ) {}
 
   public async createRequest(
+    authEmployeeId: string,
     input: CreateTimeOffRequestDto,
   ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
+    this.assertEmployeeScope(authEmployeeId, input.employeeId);
+
     const balance = this.balancesRepository.findByScope(
       input.employeeId,
       input.locationId,
@@ -72,9 +76,11 @@ export class TimeOffService {
   }
 
   public async approveRequest(
+    authEmployeeId: string,
     id: string,
   ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
     const request = this.requireRequest(id);
+    this.assertRequestOwnership(authEmployeeId, request);
 
     if (request.status === RequestStatuses.Approved) {
       const existingBalance = this.requireBalance(request.employeeId, request.locationId);
@@ -125,9 +131,11 @@ export class TimeOffService {
   }
 
   public rejectRequest(
+    authEmployeeId: string,
     id: string,
   ): { request: TimeOffRequestRecord; balance: BalanceRecord } {
     const request = this.requireRequest(id);
+    this.assertRequestOwnership(authEmployeeId, request);
     const balance = this.requireBalance(request.employeeId, request.locationId);
 
     if (request.status === RequestStatuses.Rejected) {
@@ -150,9 +158,11 @@ export class TimeOffService {
   }
 
   public async cancelRequest(
+    authEmployeeId: string,
     id: string,
   ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
     const request = this.requireRequest(id);
+    this.assertRequestOwnership(authEmployeeId, request);
 
     if (request.status === RequestStatuses.Cancelled) {
       const currentBalance = this.requireBalance(request.employeeId, request.locationId);
@@ -204,6 +214,28 @@ export class TimeOffService {
     });
 
     return { request: updatedRequest, balance: updatedBalance };
+  }
+
+  private assertEmployeeScope(
+    authEmployeeId: string,
+    employeeId: string,
+  ): void {
+    if (authEmployeeId !== employeeId) {
+      throw new ForbiddenException(
+        'Employees can only create requests for themselves.',
+      );
+    }
+  }
+
+  private assertRequestOwnership(
+    authEmployeeId: string,
+    request: TimeOffRequestRecord,
+  ): void {
+    if (authEmployeeId !== request.employeeId) {
+      throw new ForbiddenException(
+        'Employees can only operate on their own requests.',
+      );
+    }
   }
 
   private requireRequest(id: string): TimeOffRequestRecord {

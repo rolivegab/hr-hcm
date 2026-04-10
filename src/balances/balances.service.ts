@@ -1,5 +1,6 @@
 import {
   BadGatewayException,
+  ForbiddenException,
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -20,14 +21,26 @@ export class BalancesService {
     private readonly hcmClient: HcmClient,
   ) {}
 
-  public listBalances(filters?: {
-    employeeId?: string | undefined;
-    locationId?: string | undefined;
-  }) {
-    return this.balancesRepository.list(filters);
+  public listBalances(
+    authEmployeeId: string,
+    filters?: {
+      employeeId?: string | undefined;
+      locationId?: string | undefined;
+    },
+  ) {
+    if (filters?.employeeId && filters.employeeId !== authEmployeeId) {
+      throw new ForbiddenException(
+        'Employees can only retrieve their own balances.',
+      );
+    }
+
+    return this.balancesRepository.list({
+      employeeId: authEmployeeId,
+      locationId: filters?.locationId,
+    });
   }
 
-  public async syncBalances(): Promise<BalanceSyncResult> {
+  public async syncBalances(authEmployeeId: string): Promise<BalanceSyncResult> {
     let snapshot;
 
     try {
@@ -44,9 +57,16 @@ export class BalancesService {
       throw error;
     }
 
-    const items = snapshot.map((row) =>
-      row,
-    );
+    const items = snapshot
+      .map((row) => row)
+      .filter((row) => {
+        if (!row || typeof row !== 'object') {
+          return false;
+        }
+
+        const candidate = row as { employeeId?: unknown };
+        return candidate.employeeId === authEmployeeId;
+      });
 
     const syncedItems = [];
     const errors: string[] = [];

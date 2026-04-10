@@ -1,5 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
-import request from 'supertest';
+import request, { type Test } from 'supertest';
 
 import { createReadyOnApp } from '../../src/app.factory.js';
 import { createMockHcmApp } from '../../src/mock-hcm/app.factory.js';
@@ -58,4 +58,17 @@ export async function closeApps(
       await app.close();
     }
   }
+}
+
+export function asEmployee(
+  client: ReturnType<typeof request>,
+  employeeId: string,
+): {
+  get: (url: string) => Test;
+  post: (url: string) => Test;
+} {
+  return {
+    get: (url: string) => client.get(url).set('X-Employee-Id', employeeId),
+    post: (url: string) => client.post(url).set('X-Employee-Id', employeeId),
+  };
 }
