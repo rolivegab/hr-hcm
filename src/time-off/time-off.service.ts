@@ -1,0 +1,300 @@
+import {
+  BadGatewayException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+
+import { BalancesRepository } from '../database/balances.repository.js';
+import { DatabaseService } from '../database/database.service.js';
+import { TimeOffRequestsRepository } from '../database/time-off-requests.repository.js';
+import { HcmClient } from '../hcm/hcm.client.js';
+import {
+  HcmBusinessRuleError,
+  HcmInvalidResponseError,
+  HcmUnavailableError,
+} from '../hcm/hcm.types.js';
+import {
+  RequestStatuses,
+  type BalanceRecord,
+  type TimeOffRequestRecord,
+} from '../shared/domain.js';
+import type { CreateTimeOffRequestDto } from './dto/create-time-off-request.dto.js';
+
+@Injectable()
+export class TimeOffService {
+  public constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly balancesRepository: BalancesRepository,
+    private readonly timeOffRequestsRepository: TimeOffRequestsRepository,
+    private readonly hcmClient: HcmClient,
+  ) {}
+
+  public async createRequest(
+    input: CreateTimeOffRequestDto,
+  ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
+    const balance = this.balancesRepository.findByScope(
+      input.employeeId,
+      input.locationId,
+    );
+
+    if (!balance) {
+      throw new NotFoundException(
+        'No local balance exists for the employee/location scope.',
+      );
+    }
+
+    if (balance.balance < input.amount) {
+      throw new ConflictException('Insufficient local balance.');
+    }
+
+    let effectiveBalance = balance;
+    const validateWithHcm = input.validateWithHcm ?? false;
+
+    if (validateWithHcm) {
+      effectiveBalance = await this.validateAgainstHcm(balance, input.amount);
+    }
+
+    const request = this.timeOffRequestsRepository.create({
+      id: randomUUID(),
+      employeeId: input.employeeId,
+      locationId: input.locationId,
+      amount: input.amount,
+      createdWithHcmValidation: validateWithHcm,
+    });
+
+    return {
+      request,
+      balance: effectiveBalance,
+    };
+  }
+
+  public async approveRequest(
+    id: string,
+  ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
+    const request = this.requireRequest(id);
+
+    if (request.status === RequestStatuses.Approved) {
+      const existingBalance = this.requireBalance(request.employeeId, request.locationId);
+      return { request, balance: existingBalance };
+    }
+
+    if (request.status !== RequestStatuses.Pending) {
+      throw new ConflictException(
+        `Only pending requests can be approved. Current state: ${request.status}.`,
+      );
+    }
+
+    const localBalance = this.requireBalance(request.employeeId, request.locationId);
+    if (localBalance.balance < request.amount) {
+      throw new ConflictException('Insufficient local balance at approval time.');
+    }
+
+    let authoritativeBalance;
+    try {
+      authoritativeBalance = await this.hcmClient.deductBalance({
+        employeeId: request.employeeId,
+        locationId: request.locationId,
+        amount: request.amount,
+        requestId: request.id,
+      });
+    } catch (error) {
+      this.handleHcmFailure(error, request);
+    }
+
+    let updatedRequest!: TimeOffRequestRecord;
+    let updatedBalance!: BalanceRecord;
+
+    this.databaseService.transaction(() => {
+      updatedBalance = this.balancesRepository.adjustBalance(
+        request.employeeId,
+        request.locationId,
+        -request.amount,
+      );
+      updatedRequest = this.timeOffRequestsRepository.updateState({
+        id: request.id,
+        status: RequestStatuses.Approved,
+        deductedAt: authoritativeBalance.updatedAt,
+        lastError: null,
+      });
+    });
+
+    return { request: updatedRequest, balance: updatedBalance };
+  }
+
+  public rejectRequest(
+    id: string,
+  ): { request: TimeOffRequestRecord; balance: BalanceRecord } {
+    const request = this.requireRequest(id);
+    const balance = this.requireBalance(request.employeeId, request.locationId);
+
+    if (request.status === RequestStatuses.Rejected) {
+      return { request, balance };
+    }
+
+    if (request.status !== RequestStatuses.Pending) {
+      throw new ConflictException(
+        `Only pending requests can be rejected. Current state: ${request.status}.`,
+      );
+    }
+
+    const updatedRequest = this.timeOffRequestsRepository.updateState({
+      id,
+      status: RequestStatuses.Rejected,
+      lastError: null,
+    });
+
+    return { request: updatedRequest, balance };
+  }
+
+  public async cancelRequest(
+    id: string,
+  ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
+    const request = this.requireRequest(id);
+
+    if (request.status === RequestStatuses.Cancelled) {
+      const currentBalance = this.requireBalance(request.employeeId, request.locationId);
+      return { request, balance: currentBalance };
+    }
+
+    if (request.status === RequestStatuses.Pending) {
+      const updatedRequest = this.timeOffRequestsRepository.updateState({
+        id,
+        status: RequestStatuses.Cancelled,
+        lastError: null,
+      });
+      const balance = this.requireBalance(request.employeeId, request.locationId);
+      return { request: updatedRequest, balance };
+    }
+
+    if (request.status !== RequestStatuses.Approved) {
+      throw new ConflictException(
+        `Only pending or approved requests can be cancelled. Current state: ${request.status}.`,
+      );
+    }
+
+    try {
+      await this.hcmClient.restoreBalance({
+        employeeId: request.employeeId,
+        locationId: request.locationId,
+        amount: request.amount,
+        requestId: request.id,
+      });
+    } catch (error) {
+      this.handleHcmFailure(error, request);
+    }
+
+    let updatedRequest!: TimeOffRequestRecord;
+    let updatedBalance!: BalanceRecord;
+
+    this.databaseService.transaction(() => {
+      updatedBalance = this.balancesRepository.adjustBalance(
+        request.employeeId,
+        request.locationId,
+        request.amount,
+      );
+      updatedRequest = this.timeOffRequestsRepository.updateState({
+        id,
+        status: RequestStatuses.Cancelled,
+        deductedAt: null,
+        lastError: null,
+      });
+    });
+
+    return { request: updatedRequest, balance: updatedBalance };
+  }
+
+  private requireRequest(id: string): TimeOffRequestRecord {
+    const request = this.timeOffRequestsRepository.findById(id);
+    if (!request) {
+      throw new NotFoundException(`Request ${id} was not found.`);
+    }
+
+    return request;
+  }
+
+  private requireBalance(employeeId: string, locationId: string): BalanceRecord {
+    const balance = this.balancesRepository.findByScope(employeeId, locationId);
+    if (!balance) {
+      throw new NotFoundException(
+        'No local balance exists for the employee/location scope.',
+      );
+    }
+
+    return balance;
+  }
+
+  private async validateAgainstHcm(
+    localBalance: BalanceRecord,
+    requestedAmount: number,
+  ): Promise<BalanceRecord> {
+    try {
+      const authoritative = await this.hcmClient.getBalance(
+        localBalance.employeeId,
+        localBalance.locationId,
+      );
+
+      if (authoritative.balance < requestedAmount) {
+        const reconciled = this.balancesRepository.markDrifted(authoritative);
+        throw new ConflictException('HCM reports insufficient balance.');
+      }
+
+      return this.balancesRepository.upsertAuthoritativeBalance(authoritative);
+    } catch (error) {
+      if (error instanceof ConflictException) {
+        throw error;
+      }
+
+      this.handleHcmFailure(error);
+    }
+  }
+
+  private handleHcmFailure(
+    error: unknown,
+    request?: TimeOffRequestRecord,
+  ): never {
+    if (error instanceof HcmBusinessRuleError) {
+      if (error.authoritativeBalance) {
+        this.balancesRepository.markDrifted(error.authoritativeBalance);
+      }
+
+      if (request) {
+        this.timeOffRequestsRepository.updateState({
+          id: request.id,
+          status: request.status,
+          lastError: error.message,
+        });
+      }
+
+      throw new ConflictException(error.message);
+    }
+
+    if (error instanceof HcmUnavailableError) {
+      if (request) {
+        this.timeOffRequestsRepository.updateState({
+          id: request.id,
+          status: request.status,
+          lastError: error.message,
+        });
+      }
+
+      throw new ServiceUnavailableException(error.message);
+    }
+
+    if (error instanceof HcmInvalidResponseError) {
+      if (request) {
+        this.timeOffRequestsRepository.updateState({
+          id: request.id,
+          status: request.status,
+          lastError: error.message,
+        });
+      }
+
+      throw new BadGatewayException(error.message);
+    }
+
+    throw error;
+  }
+}

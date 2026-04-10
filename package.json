@@ -1,0 +1,38 @@
+{
+  "name": "readyon-time-off-microservice",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ReadyOn time-off microservice take-home built with NestJS, SQLite, tsx, and Vitest.",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "start:mock-hcm": "tsx src/mock-hcm/main.ts",
+    "dev": "tsx watch src/main.ts",
+    "dev:mock-hcm": "tsx watch src/mock-hcm/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.1.18",
+    "@nestjs/core": "^11.1.18",
+    "@nestjs/platform-express": "^11.1.18",
+    "better-sqlite3": "^12.8.0",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.14.2",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@nestjs/testing": "^11.1.18",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^24.8.1",
+    "@types/supertest": "^6.0.3",
+    "@vitest/coverage-v8": "^4.1.4",
+    "supertest": "^7.1.4",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.4"
+  }
+}

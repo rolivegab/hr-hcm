@@ -1,0 +1,61 @@
+import type { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+
+import { createReadyOnApp } from '../../src/app.factory.js';
+import { createMockHcmApp } from '../../src/mock-hcm/app.factory.js';
+import { MockHcmService } from '../../src/mock-hcm/mock-hcm.service.js';
+
+export interface StartedReadyOnApp {
+  app: INestApplication;
+  client: ReturnType<typeof request>;
+}
+
+export interface StartedMockHcmApp {
+  app: INestApplication;
+  client: ReturnType<typeof request>;
+  baseUrl: string;
+  service: MockHcmService;
+}
+
+export async function startMockHcmApp(): Promise<StartedMockHcmApp> {
+  const app = await createMockHcmApp();
+  await app.listen(0);
+
+  const address = app.getHttpServer().address();
+  if (!address || typeof address === 'string') {
+    throw new Error('Unable to determine mock HCM server address.');
+  }
+
+  return {
+    app,
+    client: request(app.getHttpServer()),
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    service: app.get(MockHcmService),
+  };
+}
+
+export async function startReadyOnApp(
+  hcmBaseUrl: string,
+): Promise<StartedReadyOnApp> {
+  const app = await createReadyOnApp({
+    port: 0,
+    databasePath: ':memory:',
+    hcmBaseUrl,
+  });
+  await app.listen(0);
+
+  return {
+    app,
+    client: request(app.getHttpServer()),
+  };
+}
+
+export async function closeApps(
+  ...apps: Array<INestApplication | undefined>
+): Promise<void> {
+  for (const app of apps) {
+    if (app) {
+      await app.close();
+    }
+  }
+}
