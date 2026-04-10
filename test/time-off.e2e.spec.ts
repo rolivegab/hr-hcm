@@ -218,6 +218,59 @@ describe('time-off lifecycle', () => {
     expect(hcmBalance.balance).toBe(8);
   });
 
+  it('returns approval-pending-sync requests to PENDING after a definitive HCM business rejection on retry', async () => {
+    const createResponse = await employeeClient
+      .post('/time-off')
+      .send({
+        employeeId: 'EMP-1',
+        locationId: 'LOC-1',
+        amount: 3,
+      })
+      .expect(201);
+
+    const requestId = createResponse.body.request.id as string;
+
+    mockHcm.service.setScenario({
+      unavailableOperations: ['deduct'],
+    });
+
+    await managerClient.post(`/time-off/${requestId}/approve`).expect(503);
+    expect(timeOffRequestsRepository.findById(requestId)?.status).toBe(
+      'PENDING_SYNC',
+    );
+
+    mockHcm.service.setScenario({
+      unavailableOperations: [],
+    });
+
+    await mockHcm.service.upsertBalances([
+      {
+        employeeId: 'EMP-1',
+        employeeName: 'Taylor Employee',
+        locationId: 'LOC-1',
+        locationName: 'Recife',
+        balance: 1,
+      },
+    ]);
+
+    const retryResponse = await managerClient
+      .post(`/time-off/${requestId}/approve`)
+      .expect(409);
+
+    expect(retryResponse.body.message).toBe('Insufficient balance in HCM.');
+    expect(timeOffRequestsRepository.findById(requestId)?.status).toBe('PENDING');
+
+    const rejection = await managerClient
+      .post(`/time-off/${requestId}/reject`)
+      .expect(201);
+
+    expect(rejection.body.request.status).toBe('REJECTED');
+
+    const balances = await employeeClient.get('/balances').expect(200);
+    expect(balances.body.items[0].balance).toBe(1);
+    expect(balances.body.items[0].status).toBe('DRIFTED');
+  });
+
   it('reconciles to the authoritative balance when HCM rejects approval due to stale local state', async () => {
     const createResponse = await employeeClient
       .post('/time-off')

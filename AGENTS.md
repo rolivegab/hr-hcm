@@ -176,6 +176,8 @@ On approval:
 - handle HCM failure or inconsistency defensively
 - move the request to `PENDING_SYNC` when a side-effecting HCM failure leaves the outcome
   unresolved
+- if a later retry gets a definitive HCM business rejection, move the request back to
+  `PENDING` instead of leaving it stuck in `PENDING_SYNC`
 
 ### Reject request
 
@@ -195,6 +197,8 @@ On cancellation:
 - make repeated cancellation safe through idempotency or explicit state rejection
 - use `PENDING_SYNC` for ambiguous external cancellation outcomes so the same operation
   can be retried safely
+- if a later retry gets a definitive HCM business rejection, move the request back to
+  `APPROVED` instead of leaving it stuck in `PENDING_SYNC`
 
 ## Defensive Validation Rules
 

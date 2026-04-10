@@ -148,6 +148,8 @@ Design note:
   available.
 - On ambiguous HCM availability or response failures, the request moves to `PENDING_SYNC`
   so operators can retry safely with the same request id.
+- If a later retry receives a definitive HCM business rejection, the request returns to
+  `PENDING` because the approval outcome is no longer ambiguous.
 
 ### Reject request
 
@@ -162,6 +164,8 @@ Design note:
 - `APPROVED` cancellation restores balance in HCM and locally.
 - `PENDING_SYNC` requests created by an earlier ambiguous cancellation failure remain
   retryable through the same cancellation endpoint.
+- If a later retry receives a definitive HCM business rejection, the request returns to
+  `APPROVED` because the cancellation outcome is no longer ambiguous.
 - Employee actors may cancel only their own requests.
 - Manager actors may cancel any request.
 - Repeated cancellation is idempotent.
@@ -250,6 +254,8 @@ Design note:
   approval or approved-cancellation writes.
 - Pre-commit failures are therefore explicit and retryable instead of remaining ordinary
   `PENDING` requests.
+- If a later retry receives a definitive HCM business rejection, the request returns to
+  its last stable workflow state because the outcome is no longer ambiguous.
 
 ### HCM invalid response
 
@@ -269,6 +275,8 @@ Design note:
 
 - The service returns `409`.
 - If HCM provides the authoritative current balance, local state is reconciled to it.
+- Requests that were temporarily in `PENDING_SYNC` are moved back to their last stable
+  workflow state instead of remaining stuck in an unresolved state.
 
 ### Partial batch failure
 

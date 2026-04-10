@@ -372,7 +372,7 @@ export class TimeOffService {
       if (request) {
         this.timeOffRequestsRepository.updateState({
           id: request.id,
-          status: request.status,
+          status: this.resolveBusinessRuleFailureStatus(request),
           lastError: error.message,
         });
       }
@@ -405,5 +405,17 @@ export class TimeOffService {
     }
 
     throw error;
+  }
+
+  private resolveBusinessRuleFailureStatus(
+    request: TimeOffRequestRecord,
+  ): typeof request.status {
+    if (request.status !== RequestStatuses.PendingSync) {
+      return request.status;
+    }
+
+    return request.deductedAt === null
+      ? RequestStatuses.Pending
+      : RequestStatuses.Approved;
   }
 }
