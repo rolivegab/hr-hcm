@@ -24,6 +24,7 @@ describe('TimeOffService', () => {
     const service = new TimeOffService(
       { transaction: (handler: () => unknown) => handler() } as never,
       balancesRepository as never,
+      { isAssigned: vi.fn() } as never,
       timeOffRequestsRepository as never,
       { getBalance: vi.fn() } as never,
     );
@@ -57,6 +58,7 @@ describe('TimeOffService', () => {
           balance: 10,
         }),
       } as never,
+      { isAssigned: vi.fn().mockReturnValue(true) } as never,
       {
         findById: vi.fn().mockReturnValue({
           id: 'REQ-1',
@@ -86,6 +88,7 @@ describe('TimeOffService', () => {
       {
         findByScope: vi.fn(),
       } as never,
+      { isAssigned: vi.fn() } as never,
       {
         create: vi.fn(),
       } as never,
@@ -111,6 +114,7 @@ describe('TimeOffService', () => {
     const service = new TimeOffService(
       { transaction: (handler: () => unknown) => handler() } as never,
       {} as never,
+      { isAssigned: vi.fn() } as never,
       {
         findById: vi.fn(),
       } as never,

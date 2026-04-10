@@ -116,11 +116,39 @@ describe('balances sync', () => {
     );
   });
 
-  it('forbids managers from retrieving employee balance views', async () => {
-    const response = await managerClient.get('/balances').expect(403);
+  it('allows managers to retrieve balances for assigned employee/location scopes', async () => {
+    await mockHcm.service.upsertBalances([
+      {
+        employeeId: 'EMP-1',
+        employeeName: 'Taylor Employee',
+        locationId: 'LOC-1',
+        locationName: 'Recife',
+        balance: 8,
+      },
+    ]);
+
+    await adminClient.post('/manager-assignments').send({
+      managerId: 'MGR-1',
+      employeeId: 'EMP-1',
+      locationId: 'LOC-1',
+    }).expect(201);
+
+    const response = await managerClient
+      .get('/balances?employeeId=EMP-1&locationId=LOC-1')
+      .expect(200);
+
+    expect(response.body.items).toHaveLength(1);
+    expect(response.body.items[0].employeeId).toBe('EMP-1');
+    expect(response.body.items[0].locationId).toBe('LOC-1');
+  });
+
+  it('forbids managers from retrieving unassigned employee balance scopes', async () => {
+    const response = await managerClient
+      .get('/balances?employeeId=EMP-1&locationId=LOC-1')
+      .expect(403);
 
     expect(response.body.message).toBe(
-      'This endpoint requires one of the following roles: employee.',
+      'Managers can only retrieve balances for assigned employee/location scopes.',
     );
   });
 
@@ -161,6 +189,49 @@ describe('balances sync', () => {
     expect(balances.body.items).toHaveLength(1);
     expect(balances.body.items[0].balance).toBe(11);
     expect(balances.body.items[0].status).toBe('SYNCED');
+    expect(balances.body.items[0].metadata.freshnessStatus).toBe('FRESH');
+    expect(balances.body.items[0].metadata.lastRefreshError).toBeNull();
+    expect(balances.body.items[0].metadata.lastSuccessfulRefreshAt).toBeTruthy();
+  });
+
+  it('returns cached balances with stale metadata when refresh from HCM fails for a known scope', async () => {
+    await mockHcm.service.upsertBalances([
+      {
+        employeeId: 'EMP-1',
+        employeeName: 'Taylor Employee',
+        locationId: 'LOC-1',
+        locationName: 'Recife',
+        balance: 10,
+      },
+    ]);
+
+    await employeeClient.get('/balances').expect(200);
+
+    mockHcm.service.setScenario({
+      unavailableOperations: ['getBalance'],
+    });
+
+    const staleBalances = await employeeClient.get('/balances').expect(200);
+
+    expect(staleBalances.body.items).toHaveLength(1);
+    expect(staleBalances.body.items[0].balance).toBe(10);
+    expect(staleBalances.body.items[0].status).toBe('SYNCED');
+    expect(staleBalances.body.items[0].metadata.freshnessStatus).toBe('STALE');
+    expect(staleBalances.body.items[0].metadata.lastRefreshError).toBe(
+      'HCM is unavailable for getBalance.',
+    );
+    expect(staleBalances.body.items[0].metadata.lastRefreshAttemptAt).toBeTruthy();
+    expect(staleBalances.body.items[0].metadata.lastSuccessfulRefreshAt).toBeTruthy();
+
+    mockHcm.service.setScenario({
+      unavailableOperations: [],
+    });
+
+    const recoveredBalances = await employeeClient.get('/balances').expect(200);
+
+    expect(recoveredBalances.body.items[0].metadata.freshnessStatus).toBe('FRESH');
+    expect(recoveredBalances.body.items[0].metadata.lastRefreshError).toBeNull();
+    expect(recoveredBalances.body.items[0].metadata.lastRefreshAttemptAt).toBeTruthy();
   });
 
   it('subscribes to HCM webhooks and applies signed balance updates', async () => {
@@ -288,6 +359,32 @@ describe('balances sync', () => {
 
     const managerResponse = await managerClient
       .post('/integrations/hcm/webhook-subscriptions')
+      .expect(403);
+
+    expect(managerResponse.body.message).toBe(
+      'This endpoint requires one of the following roles: admin.',
+    );
+  });
+
+  it('forbids non-admin users from assigning manager scopes', async () => {
+    const payload = {
+      managerId: 'MGR-1',
+      employeeId: 'EMP-1',
+      locationId: 'LOC-1',
+    };
+
+    const employeeResponse = await employeeClient
+      .post('/manager-assignments')
+      .send(payload)
+      .expect(403);
+
+    expect(employeeResponse.body.message).toBe(
+      'This endpoint requires one of the following roles: admin.',
+    );
+
+    const managerResponse = await managerClient
+      .post('/manager-assignments')
+      .send(payload)
       .expect(403);
 
     expect(managerResponse.body.message).toBe(

@@ -11,7 +11,7 @@ import { BalancesService } from './balances.service.js';
 export class BalancesController {
   public constructor(private readonly balancesService: BalancesService) {}
 
-  @Roles(UserRoles.Employee)
+  @Roles(UserRoles.Employee, UserRoles.Manager)
   @Get()
   public async listBalances(
     @CurrentUser() user: AuthenticatedUser,

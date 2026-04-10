@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { TimeOffRequestsRepository } from '../src/database/time-off-requests.repository.js';
 import {
+  asAdmin,
   asEmployee,
   asManager,
   closeApps,
@@ -14,6 +15,7 @@ describe('time-off lifecycle', () => {
   let readyOn: Awaited<ReturnType<typeof startReadyOnApp>>;
   let employeeClient: ReturnType<typeof asEmployee>;
   let managerClient: ReturnType<typeof asManager>;
+  let adminClient: ReturnType<typeof asAdmin>;
   let timeOffRequestsRepository: TimeOffRequestsRepository;
 
   beforeEach(async () => {
@@ -21,6 +23,7 @@ describe('time-off lifecycle', () => {
     readyOn = await startReadyOnApp(mockHcm.baseUrl);
     employeeClient = asEmployee(readyOn.client, 'EMP-1');
     managerClient = asManager(readyOn.client);
+    adminClient = asAdmin(readyOn.client);
     timeOffRequestsRepository = readyOn.app.get(TimeOffRequestsRepository);
 
     await mockHcm.service.upsertBalances([
@@ -34,6 +37,11 @@ describe('time-off lifecycle', () => {
     ]);
 
     await employeeClient.get('/balances').expect(200);
+    await adminClient.post('/manager-assignments').send({
+      managerId: 'MGR-1',
+      employeeId: 'EMP-1',
+      locationId: 'LOC-1',
+    }).expect(201);
   });
 
   afterEach(async () => {
@@ -517,7 +525,7 @@ describe('time-off lifecycle', () => {
     expect(fetchedRequest.body.request.employeeId).toBe('EMP-1');
   });
 
-  it('lets managers list requests but forbids employees from reading another employee request', async () => {
+  it('only lets managers see requests for assigned employee/location scopes', async () => {
     await mockHcm.service.upsertBalances([
       {
         employeeId: 'EMP-2',
@@ -539,6 +547,19 @@ describe('time-off lifecycle', () => {
       })
       .expect(201);
 
+    const managerViewBeforeAssignment = await managerClient.get('/time-off').expect(200);
+    expect(
+      managerViewBeforeAssignment.body.items.some(
+        (item: { id: string }) => item.id === otherRequest.body.request.id,
+      ),
+    ).toBe(false);
+
+    await adminClient.post('/manager-assignments').send({
+      managerId: 'MGR-1',
+      employeeId: 'EMP-2',
+      locationId: 'LOC-2',
+    }).expect(201);
+
     const managerView = await managerClient.get('/time-off').expect(200);
     expect(
       managerView.body.items.some(
@@ -546,12 +567,49 @@ describe('time-off lifecycle', () => {
       ),
     ).toBe(true);
 
+    const managerRequest = await managerClient
+      .get(`/time-off/${otherRequest.body.request.id as string}`)
+      .expect(200);
+
+    expect(managerRequest.body.request.id).toBe(otherRequest.body.request.id);
+
     const response = await employeeClient
       .get(`/time-off/${otherRequest.body.request.id as string}`)
       .expect(403);
 
     expect(response.body.message).toBe(
       'Employees can only retrieve their own requests.',
+    );
+  });
+
+  it('forbids managers from approving unassigned employee/location requests', async () => {
+    await mockHcm.service.upsertBalances([
+      {
+        employeeId: 'EMP-2',
+        employeeName: 'Morgan Employee',
+        locationId: 'LOC-2',
+        locationName: 'Lisbon',
+        balance: 5,
+      },
+    ]);
+
+    await asEmployee(readyOn.client, 'EMP-2').get('/balances').expect(200);
+
+    const otherRequest = await asEmployee(readyOn.client, 'EMP-2')
+      .post('/time-off')
+      .send({
+        employeeId: 'EMP-2',
+        locationId: 'LOC-2',
+        amount: 1,
+      })
+      .expect(201);
+
+    const response = await managerClient
+      .post(`/time-off/${otherRequest.body.request.id as string}/approve`)
+      .expect(403);
+
+    expect(response.body.message).toBe(
+      'Managers can only approve requests for assigned employee/location scopes.',
     );
   });
 });

@@ -14,6 +14,7 @@ import {
 } from '../auth/authenticated-request.js';
 import { BalancesRepository } from '../database/balances.repository.js';
 import { DatabaseService } from '../database/database.service.js';
+import { ManagerAssignmentsRepository } from '../database/manager-assignments.repository.js';
 import { TimeOffRequestsRepository } from '../database/time-off-requests.repository.js';
 import { HcmClient } from '../hcm/hcm.client.js';
 import {
@@ -34,6 +35,7 @@ export class TimeOffService {
   public constructor(
     private readonly databaseService: DatabaseService,
     private readonly balancesRepository: BalancesRepository,
+    private readonly managerAssignmentsRepository: ManagerAssignmentsRepository,
     private readonly timeOffRequestsRepository: TimeOffRequestsRepository,
     private readonly hcmClient: HcmClient,
   ) {}
@@ -77,7 +79,22 @@ export class TimeOffService {
 
   public listRequests(user: AuthenticatedUser): TimeOffRequestRecord[] {
     if (user.roles.includes(UserRoles.Manager)) {
-      return this.timeOffRequestsRepository.list();
+      const assignments = this.managerAssignmentsRepository.listByManager(user.userId);
+      if (assignments.length === 0) {
+        return [];
+      }
+
+      const assignmentKeys = new Set(
+        assignments.map((assignment) =>
+          this.assignmentKey(assignment.employeeId, assignment.locationId),
+        ),
+      );
+
+      return this.timeOffRequestsRepository
+        .list()
+        .filter((request) =>
+          assignmentKeys.has(this.assignmentKey(request.employeeId, request.locationId)),
+        );
     }
 
     if (user.roles.includes(UserRoles.Employee)) {
@@ -98,6 +115,12 @@ export class TimeOffService {
     const request = this.requireRequest(id);
 
     if (user.roles.includes(UserRoles.Manager)) {
+      this.assertManagerAssignedToScope(
+        user.userId,
+        request.employeeId,
+        request.locationId,
+        'retrieve requests',
+      );
       return request;
     }
 
@@ -119,6 +142,12 @@ export class TimeOffService {
   ): Promise<{ request: TimeOffRequestRecord; balance: BalanceRecord }> {
     this.assertManager(user);
     const request = this.requireRequest(id);
+    this.assertManagerAssignedToScope(
+      user.userId,
+      request.employeeId,
+      request.locationId,
+      'approve requests',
+    );
 
     if (request.status === RequestStatuses.Approved) {
       const existingBalance = this.requireBalance(request.employeeId, request.locationId);
@@ -185,6 +214,12 @@ export class TimeOffService {
   ): { request: TimeOffRequestRecord; balance: BalanceRecord } {
     this.assertManager(user);
     const request = this.requireRequest(id);
+    this.assertManagerAssignedToScope(
+      user.userId,
+      request.employeeId,
+      request.locationId,
+      'reject requests',
+    );
     const balance = this.requireBalance(request.employeeId, request.locationId);
 
     if (request.status === RequestStatuses.Rejected) {
@@ -299,6 +334,12 @@ export class TimeOffService {
     request: TimeOffRequestRecord,
   ): void {
     if (user.roles.includes(UserRoles.Manager)) {
+      this.assertManagerAssignedToScope(
+        user.userId,
+        request.employeeId,
+        request.locationId,
+        'cancel requests',
+      );
       return;
     }
 
@@ -317,6 +358,23 @@ export class TimeOffService {
 
     throw new ForbiddenException(
       'Only employees or managers can cancel time-off requests.',
+    );
+  }
+
+  private assertManagerAssignedToScope(
+    managerId: string,
+    employeeId: string,
+    locationId: string,
+    action: string,
+  ): void {
+    if (
+      this.managerAssignmentsRepository.isAssigned(managerId, employeeId, locationId)
+    ) {
+      return;
+    }
+
+    throw new ForbiddenException(
+      `Managers can only ${action} for assigned employee/location scopes.`,
     );
   }
 
@@ -385,7 +443,13 @@ export class TimeOffService {
         error instanceof ServiceUnavailableException ||
         error instanceof BadGatewayException
       ) {
-        return localBalance;
+        return (
+          this.balancesRepository.markRefreshStale(
+            localBalance.employeeId,
+            localBalance.locationId,
+            error.message,
+          ) ?? localBalance
+        );
       }
 
       throw error;
@@ -494,5 +558,9 @@ export class TimeOffService {
     return request.deductedAt === null
       ? RequestStatuses.Pending
       : RequestStatuses.Approved;
+  }
+
+  private assignmentKey(employeeId: string, locationId: string): string {
+    return `${employeeId}::${locationId}`;
   }
 }

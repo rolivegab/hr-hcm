@@ -61,10 +61,10 @@ Authorization expectations:
 
 - employees create requests for themselves and read only their own balances
 - employees read only their own requests
-- managers approve and reject requests
-- managers can review request lists and details
+- managers approve and reject only requests for assigned employee/location scopes
+- managers can review only request lists, request details, and balances for assigned scopes
 - admins manage integration/bootstrap operations such as HCM webhook subscription setup
-  and manual reconciliation operations
+  and manual reconciliation operations, including manager assignments
 - cancellation may be performed by the request-owning employee or a manager
 
 For employee-scoped actions, assume the employee actor's `X-User-Id` matches the target
@@ -112,6 +112,7 @@ At minimum, the implementation must support these entities:
 - `Location`
 - `Balance`
 - `TimeOffRequest`
+- `ManagerAssignment`
 
 ### Balance scope
 
@@ -123,6 +124,8 @@ Each balance record must support reconciliation metadata, such as one or more of
 - `syncedAt`
 - `version`
 - `sourceVersion` as the latest HCM-applied version number
+- freshness metadata such as `metadata.freshnessStatus`, `metadata.lastRefreshAttemptAt`,
+  `metadata.lastRefreshError`, and `metadata.lastSuccessfulRefreshAt`
 
 ### Request model expectations
 
@@ -175,6 +178,7 @@ On approval:
 
 - validate the request is in an approvable state
 - prevent duplicate approval
+- ensure the manager is assigned to the request `(employeeId, locationId)` scope
 - deduct local balance if it has not already been deducted
 - push the mutation to HCM in real time
 - handle HCM failure or inconsistency defensively
@@ -188,6 +192,7 @@ On approval:
 On rejection:
 
 - validate the request is in a rejectable state
+- ensure the manager is assigned to the request `(employeeId, locationId)` scope
 - do not deduct balance
 - keep request history intact
 
@@ -196,6 +201,8 @@ On rejection:
 On cancellation:
 
 - validate the request is in a cancelable state
+- if the actor is a manager, ensure the manager is assigned to the request
+  `(employeeId, locationId)` scope
 - restore balance only if balance was previously deducted
 - synchronize the reversal with HCM when required by the workflow
 - make repeated cancellation safe through idempotency or explicit state rejection
@@ -329,6 +336,7 @@ The service must expose REST endpoints equivalent to the following:
 - `POST /time-off/:id/cancel`
 - `GET /balances`
 - `POST /balances/sync`
+- `POST /manager-assignments`
 - `POST /integrations/hcm/webhook-subscriptions`
 - `POST /webhooks/hcm/balances`
 
@@ -336,11 +344,17 @@ Authorization note:
 
 - `GET /balances`, `GET /time-off`, `GET /time-off/:id`, and the time-off mutation
   endpoints are the product-facing API surface the frontend should consume
+- manager-facing request and balance access must be filtered by explicit admin-managed
+  `(employeeId, locationId)` assignments
+- `GET /balances` should be allowed to return cached data with explicit stale/fresh
+  metadata so the frontend can choose between availability and strict freshness messaging
 - `POST /balances/sync` is an admin/support reconciliation endpoint, not a normal
   employee-facing workflow action
 - `POST /balances/sync` exists intentionally as a bulk repair/safety-net mechanism for
   webhook outages, incident recovery, and reconciliation of stale balances that normal
   user traffic may not touch
+- `POST /manager-assignments` is an admin-only bootstrap/authorization endpoint used to
+  define which employee/location scopes a manager may review or act on
 - `POST /integrations/hcm/webhook-subscriptions` is an admin-only integration endpoint,
   not a normal employee or manager workflow action
 

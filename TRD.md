@@ -18,7 +18,7 @@ perform login or token validation itself. Instead, it requires trusted
 `X-User-Id` and `X-User-Roles` headers on every ReadyOn API request. The service uses a
 single authenticated principal plus role claims, not separate employee and manager
 identity headers. Employees are limited to their own resource scope. Managers are
-authorized for approval and rejection workflows. Admin actors are reserved for
+authorized only for employee/location scopes explicitly assigned to them. Admin actors are reserved for
 integration setup operations such as creating the HCM webhook subscription.
 
 ReadyOn also accepts versioned HCM balance webhooks. These webhook endpoints are trusted
@@ -92,6 +92,10 @@ newer than the currently stored HCM version for the same `(employeeId, locationI
 - `hcmUpdatedAt`
 - `sourceVersion` as the latest HCM-applied version number
 - `status` with `SYNCED` or `DRIFTED`
+- `metadata.freshnessStatus` with `FRESH` or `STALE`
+- `metadata.lastRefreshAttemptAt`
+- `metadata.lastRefreshError`
+- `metadata.lastSuccessfulRefreshAt`
 
 ### TimeOffRequest
 
@@ -105,6 +109,12 @@ newer than the currently stored HCM version for the same `(employeeId, locationI
 - `createdWithHcmValidation`
 - timestamps
 
+### ManagerAssignment
+
+- scoped by `(employeeId, locationId)`
+- `managerId`
+- timestamps
+
 ## 6. Request Lifecycle
 
 All ReadyOn lifecycle operations require `X-User-Id` and `X-User-Roles`.
@@ -113,6 +123,8 @@ All ReadyOn lifecycle operations require `X-User-Id` and `X-User-Roles`.
 - `X-User-Roles` is a comma-separated role list such as `employee`, `manager`, or `admin`.
 - For employee-scoped actions, the implementation assumes an employee actor's `X-User-Id`
   matches the target `employeeId`.
+- For manager-scoped actions, the implementation requires an admin-managed assignment for
+  the exact `(employeeId, locationId)` scope.
 
 ### Create request
 
@@ -143,6 +155,7 @@ Design note:
 - `PENDING_SYNC` requests created by an earlier ambiguous approval failure are also
   retryable through the same approval endpoint.
 - Requires the actor to have the `manager` role.
+- Requires the request scope to be assigned to that manager.
 - Repeated approval is treated as idempotent and does not double deduct.
 - Revalidates with HCM by attempting the authoritative deduction.
 - On success, deducts local balance and marks the request `APPROVED`.
@@ -157,6 +170,7 @@ Design note:
 
 - Only `PENDING` requests are rejectable.
 - Requires the actor to have the `manager` role.
+- Requires the request scope to be assigned to that manager.
 - Does not affect balance.
 - Repeated rejection is idempotent.
 
@@ -169,7 +183,7 @@ Design note:
 - If a later retry receives a definitive HCM business rejection, the request returns to
   `APPROVED` because the cancellation outcome is no longer ambiguous.
 - Employee actors may cancel only their own requests.
-- Manager actors may cancel any request.
+- Manager actors may cancel only assigned employee/location requests.
 - Repeated cancellation is idempotent.
 
 ## 7. API Contracts
@@ -182,32 +196,42 @@ Design note:
 - `GET /time-off`
   - authorization: requires `employee` or `manager` role
   - employees receive only their own requests
-  - managers can retrieve all requests
+  - managers receive only assigned employee/location requests
 - `GET /time-off/:id`
   - authorization: requires `employee` or `manager` role
   - employees may retrieve only their own request
-  - managers may retrieve any request
+  - managers may retrieve only assigned employee/location requests
 - `POST /time-off`
   - body: `employeeId`, `locationId`, `amount`
   - authorization: requires `employee` role and `body.employeeId === X-User-Id`
 - `POST /time-off/:id/approve`
   - authorization: requires `manager` role
+  - manager must be assigned to the request scope
 - `POST /time-off/:id/reject`
   - authorization: requires `manager` role
+  - manager must be assigned to the request scope
 - `POST /time-off/:id/cancel`
   - authorization: requires `employee` or `manager` role
   - employee actors may cancel only their own requests
+  - manager actors may cancel only assigned employee/location requests
 - `GET /balances`
   - optional query: `employeeId`, `locationId`
-  - authorization: requires `employee` role
+  - authorization: requires `employee` or `manager` role
   - automatically hydrates balances from HCM when the local cache is empty
   - best-effort refreshes known scopes from HCM on read
-  - only balances for `X-User-Id` are returned
+  - if refresh fails for a known cached scope, returns the cached balance with freshness
+    metadata marked `STALE` instead of failing the whole screen
+  - employees receive only their own balances
+  - managers receive only assigned employee/location balances
 - `POST /balances/sync`
   - authorization: requires `admin` role
   - operational reconciliation endpoint, not a normal frontend workflow endpoint
   - may reconcile all balances or a targeted `employeeId` slice
   - exists as a safety net for incident recovery, webhook outages, and bulk drift repair
+- `POST /manager-assignments`
+  - authorization: requires `admin` role
+  - assigns a manager to one `(employeeId, locationId)` scope
+  - defines which requests and balances a manager may review or act on
 - `POST /integrations/hcm/webhook-subscriptions`
   - authenticated ReadyOn endpoint that asks HCM to create a webhook subscription
   - authorization: requires `admin` role
@@ -272,6 +296,11 @@ Design note:
 - A successful batch sync moves balances back to `SYNCED`.
 - Webhook updates are applied only if `incoming.sourceVersion > stored.sourceVersion`.
 - Older or duplicate webhook versions are ignored to prevent out-of-order corruption.
+- Reconciliation status and freshness are modeled separately:
+  - `status` answers whether the stored balance reflects a known HCM disagreement such as
+    drift correction
+  - `metadata.freshnessStatus` answers whether the current read was recently refreshed or
+    whether ReadyOn had to fall back to cached data because HCM could not be reached
 
 ## 9. Failure Handling
 
@@ -285,6 +314,8 @@ Design note:
   `PENDING` requests.
 - If a later retry receives a definitive HCM business rejection, the request returns to
   its last stable workflow state because the outcome is no longer ambiguous.
+- For `GET /balances`, known cached scopes are still returned, but their freshness metadata
+  is marked `STALE` and the refresh error is stored for the frontend.
 
 ### HCM invalid response
 
@@ -335,6 +366,8 @@ Design note:
 
 - ReadyOn returns `403` when an employee tries to access or mutate another employee's
   data.
+- ReadyOn returns `403` when a manager tries to read or mutate an unassigned
+  `(employeeId, locationId)` scope.
 - ReadyOn returns `403` when an actor without the required role attempts a protected
   operation, such as employee approval or manager-only approval/rejection.
 
@@ -350,6 +383,7 @@ The test suite uses Vitest and covers:
 - missing auth header handling
 - employee-scoped authorization enforcement
 - manager-only approval and rejection enforcement
+- assignment-scoped manager request and balance access enforcement
 - webhook subscription creation
 - public webhook ingestion
 - unsigned webhook rejection

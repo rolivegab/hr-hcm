@@ -17,6 +17,21 @@ export const BalanceStatuses = {
 export type BalanceStatus =
   (typeof BalanceStatuses)[keyof typeof BalanceStatuses];
 
+export const BalanceFreshnessStatuses = {
+  Fresh: 'FRESH',
+  Stale: 'STALE',
+} as const;
+
+export type BalanceFreshnessStatus =
+  (typeof BalanceFreshnessStatuses)[keyof typeof BalanceFreshnessStatuses];
+
+export interface BalanceMetadata {
+  freshnessStatus: BalanceFreshnessStatus;
+  lastRefreshAttemptAt: string | null;
+  lastRefreshError: string | null;
+  lastSuccessfulRefreshAt: string | null;
+}
+
 export interface BalanceRecord {
   employeeId: string;
   employeeName: string;
@@ -28,6 +43,7 @@ export interface BalanceRecord {
   hcmUpdatedAt: string | null;
   sourceVersion: number | null;
   status: BalanceStatus;
+  metadata: BalanceMetadata;
   createdAt: string;
   updatedAt: string;
 }
@@ -73,6 +89,14 @@ export interface HcmWebhookSubscriptionRecord {
   subscriptionId: string;
   secret: string;
   callbackUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ManagerAssignmentRecord {
+  managerId: string;
+  employeeId: string;
+  locationId: string;
   createdAt: string;
   updatedAt: string;
 }

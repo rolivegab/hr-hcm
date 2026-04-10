@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import { DatabaseService } from './database.service.js';
 import {
+  BalanceFreshnessStatuses,
   BalanceStatuses,
   type BalanceRecord,
   type HcmBalanceSnapshot,
@@ -19,6 +20,9 @@ interface BalanceRow {
   hcm_updated_at: string | null;
   source_version: number | null;
   status: string;
+  freshness_status: string;
+  last_refresh_attempt_at: string | null;
+  last_refresh_error: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -59,6 +63,9 @@ export class BalancesRepository {
             b.hcm_updated_at,
             b.source_version,
             b.status,
+            b.freshness_status,
+            b.last_refresh_attempt_at,
+            b.last_refresh_error,
             b.created_at,
             b.updated_at
           FROM balances b
@@ -91,6 +98,9 @@ export class BalancesRepository {
             b.hcm_updated_at,
             b.source_version,
             b.status,
+            b.freshness_status,
+            b.last_refresh_attempt_at,
+            b.last_refresh_error,
             b.created_at,
             b.updated_at
           FROM balances b
@@ -142,6 +152,41 @@ export class BalancesRepository {
     });
   }
 
+  public markRefreshStale(
+    employeeId: string,
+    locationId: string,
+    errorMessage: string,
+  ): BalanceRecord | null {
+    const balance = this.findByScope(employeeId, locationId);
+    if (!balance) {
+      return null;
+    }
+
+    const timestamp = nowIso();
+    this.databaseService.connection
+      .prepare(
+        `
+          UPDATE balances
+          SET
+            freshness_status = @freshnessStatus,
+            last_refresh_attempt_at = @lastRefreshAttemptAt,
+            last_refresh_error = @lastRefreshError,
+            updated_at = @timestamp
+          WHERE employee_id = @employeeId AND location_id = @locationId
+        `,
+      )
+      .run({
+        freshnessStatus: BalanceFreshnessStatuses.Stale,
+        lastRefreshAttemptAt: timestamp,
+        lastRefreshError: errorMessage,
+        timestamp,
+        employeeId,
+        locationId,
+      });
+
+    return this.findByScope(employeeId, locationId);
+  }
+
   public adjustBalance(
     employeeId: string,
     locationId: string,
@@ -166,6 +211,9 @@ export class BalancesRepository {
             balance = @nextBalance,
             version = version + 1,
             status = @status,
+            freshness_status = @freshnessStatus,
+            last_refresh_attempt_at = @lastRefreshAttemptAt,
+            last_refresh_error = @lastRefreshError,
             updated_at = @timestamp
           WHERE employee_id = @employeeId AND location_id = @locationId
         `,
@@ -173,6 +221,9 @@ export class BalancesRepository {
       .run({
         nextBalance,
         status: BalanceStatuses.Drifted,
+        freshnessStatus: BalanceFreshnessStatuses.Stale,
+        lastRefreshAttemptAt: timestamp,
+        lastRefreshError: 'Local balance adjusted without HCM confirmation.',
         timestamp,
         employeeId,
         locationId,
@@ -240,6 +291,9 @@ export class BalancesRepository {
               hcm_updated_at,
               source_version,
               status,
+              freshness_status,
+              last_refresh_attempt_at,
+              last_refresh_error,
               created_at,
               updated_at
             )
@@ -252,6 +306,9 @@ export class BalancesRepository {
               @hcmUpdatedAt,
               @sourceVersion,
               @status,
+              @freshnessStatus,
+              @lastRefreshAttemptAt,
+              @lastRefreshError,
               @timestamp,
               @timestamp
             )
@@ -262,6 +319,9 @@ export class BalancesRepository {
               hcm_updated_at = excluded.hcm_updated_at,
               source_version = excluded.source_version,
               status = excluded.status,
+              freshness_status = excluded.freshness_status,
+              last_refresh_attempt_at = excluded.last_refresh_attempt_at,
+              last_refresh_error = excluded.last_refresh_error,
               updated_at = excluded.updated_at
           `,
         )
@@ -274,6 +334,9 @@ export class BalancesRepository {
           hcmUpdatedAt: snapshot.updatedAt,
           sourceVersion: snapshot.sourceVersion,
           status: options.status,
+          freshnessStatus: BalanceFreshnessStatuses.Fresh,
+          lastRefreshAttemptAt: timestamp,
+          lastRefreshError: null,
         });
     });
 
@@ -301,6 +364,15 @@ function mapBalanceRow(row: BalanceRow): BalanceRecord {
       row.status === BalanceStatuses.Drifted
         ? BalanceStatuses.Drifted
         : BalanceStatuses.Synced,
+    metadata: {
+      freshnessStatus:
+        row.freshness_status === BalanceFreshnessStatuses.Stale
+          ? BalanceFreshnessStatuses.Stale
+          : BalanceFreshnessStatuses.Fresh,
+      lastRefreshAttemptAt: row.last_refresh_attempt_at,
+      lastRefreshError: row.last_refresh_error,
+      lastSuccessfulRefreshAt: row.synced_at,
+    },
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

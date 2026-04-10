@@ -11,6 +11,7 @@ import {
   type AuthenticatedUser,
 } from '../auth/authenticated-request.js';
 import { BalancesRepository } from '../database/balances.repository.js';
+import { ManagerAssignmentsRepository } from '../database/manager-assignments.repository.js';
 import { HcmClient } from '../hcm/hcm.client.js';
 import { parseHcmBalanceSnapshot } from '../hcm/hcm.parsers.js';
 import {
@@ -28,6 +29,7 @@ import type {
 export class BalancesService {
   public constructor(
     private readonly balancesRepository: BalancesRepository,
+    private readonly managerAssignmentsRepository: ManagerAssignmentsRepository,
     private readonly hcmClient: HcmClient,
   ) {}
 
@@ -38,25 +40,15 @@ export class BalancesService {
       locationId?: string | undefined;
     },
   ) {
-    this.assertEmployeeRole(user);
-
-    if (filters?.employeeId && filters.employeeId !== user.userId) {
-      throw new ForbiddenException(
-        'Employees can only retrieve their own balances.',
-      );
+    if (user.roles.includes(UserRoles.Employee)) {
+      return this.listEmployeeBalances(user, filters);
     }
 
-    const employeeId = user.userId;
-    if (filters?.locationId) {
-      await this.refreshLocationBalance(employeeId, filters.locationId);
-    } else {
-      await this.refreshEmployeeBalances(employeeId);
+    if (user.roles.includes(UserRoles.Manager)) {
+      return this.listManagerBalances(user, filters);
     }
 
-    return this.balancesRepository.list({
-      employeeId,
-      locationId: filters?.locationId,
-    });
+    throw new ForbiddenException('Only employees or managers can retrieve balances.');
   }
 
   public async syncBalances(filters?: {
@@ -155,6 +147,82 @@ export class BalancesService {
     }
   }
 
+  private async listEmployeeBalances(
+    user: AuthenticatedUser,
+    filters?: {
+      employeeId?: string | undefined;
+      locationId?: string | undefined;
+    },
+  ) {
+    this.assertEmployeeRole(user);
+
+    if (filters?.employeeId && filters.employeeId !== user.userId) {
+      throw new ForbiddenException(
+        'Employees can only retrieve their own balances.',
+      );
+    }
+
+    const employeeId = user.userId;
+    if (filters?.locationId) {
+      await this.refreshLocationBalance(employeeId, filters.locationId);
+    } else {
+      await this.refreshEmployeeBalances(employeeId);
+    }
+
+    return this.balancesRepository.list({
+      employeeId,
+      locationId: filters?.locationId,
+    });
+  }
+
+  private async listManagerBalances(
+    user: AuthenticatedUser,
+    filters?: {
+      employeeId?: string | undefined;
+      locationId?: string | undefined;
+    },
+  ) {
+    const assignments = this.managerAssignmentsRepository
+      .listByManager(user.userId)
+      .filter((assignment) => {
+        if (filters?.employeeId && assignment.employeeId !== filters.employeeId) {
+          return false;
+        }
+
+        if (filters?.locationId && assignment.locationId !== filters.locationId) {
+          return false;
+        }
+
+        return true;
+      });
+
+    if (assignments.length === 0) {
+      if (filters?.employeeId || filters?.locationId) {
+        throw new ForbiddenException(
+          'Managers can only retrieve balances for assigned employee/location scopes.',
+        );
+      }
+
+      return [];
+    }
+
+    for (const assignment of assignments) {
+      await this.refreshLocationBalance(
+        assignment.employeeId,
+        assignment.locationId,
+      );
+    }
+
+    return assignments
+      .map((assignment) =>
+        this.balancesRepository.findByScope(
+          assignment.employeeId,
+          assignment.locationId,
+        ),
+      )
+      .filter((balance): balance is NonNullable<typeof balance> => balance !== null);
+  }
+
   private async refreshEmployeeBalances(employeeId: string): Promise<void> {
     const localBalances = this.balancesRepository.list({ employeeId });
     if (localBalances.length === 0) {
@@ -219,11 +287,24 @@ export class BalancesService {
       const authoritative = await this.hcmClient.getBalance(employeeId, locationId);
       this.balancesRepository.upsertAuthoritativeBalance(authoritative);
     } catch (error) {
+      if (error instanceof HcmBusinessRuleError) {
+        this.balancesRepository.markRefreshStale(
+          employeeId,
+          locationId,
+          error.message,
+        );
+        return;
+      }
+
       if (
-        error instanceof HcmBusinessRuleError ||
         error instanceof HcmUnavailableError ||
         error instanceof HcmInvalidResponseError
       ) {
+        this.balancesRepository.markRefreshStale(
+          employeeId,
+          locationId,
+          error.message,
+        );
         return;
       }
 

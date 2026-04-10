@@ -87,6 +87,45 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS manager_assignments (
+        employee_id TEXT NOT NULL,
+        location_id TEXT NOT NULL,
+        manager_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (employee_id, location_id)
+      );
     `);
+
+    this.ensureBalanceMetadataColumns();
+  }
+
+  private ensureBalanceMetadataColumns(): void {
+    const balanceColumns = this.connection
+      .prepare("PRAGMA table_info('balances')")
+      .all() as Array<{ name: string }>;
+    const columnNames = new Set(balanceColumns.map((column) => column.name));
+
+    if (!columnNames.has('freshness_status')) {
+      this.connection.exec(`
+        ALTER TABLE balances
+        ADD COLUMN freshness_status TEXT NOT NULL DEFAULT 'FRESH'
+      `);
+    }
+
+    if (!columnNames.has('last_refresh_attempt_at')) {
+      this.connection.exec(`
+        ALTER TABLE balances
+        ADD COLUMN last_refresh_attempt_at TEXT
+      `);
+    }
+
+    if (!columnNames.has('last_refresh_error')) {
+      this.connection.exec(`
+        ALTER TABLE balances
+        ADD COLUMN last_refresh_error TEXT
+      `);
+    }
   }
 }
