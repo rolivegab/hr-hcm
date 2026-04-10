@@ -1,0 +1,75 @@
+---
+title: ReadyOn Time-Off Microservice
+---
+
+%%{init: {
+  "theme": "base",
+  "themeVariables": {
+    "primaryColor": "#fff7ed",
+    "primaryTextColor": "#0f172a",
+    "primaryBorderColor": "#cbd5e1",
+    "lineColor": "#475569",
+    "secondaryColor": "#eff6ff",
+    "tertiaryColor": "#f8fafc",
+    "background": "#fcfcfb",
+    "clusterBkg": "#fffdf8",
+    "clusterBorder": "#d6dee8",
+    "fontFamily": "Arial"
+  },
+  "flowchart": {
+    "curve": "basis",
+    "nodeSpacing": 35,
+    "rankSpacing": 55
+  }
+}}%%
+
+flowchart LR
+  subgraph FE[Frontend Personas]
+    E[Employee]
+    M[Manager]
+    A[Admin]
+  end
+
+  subgraph R[ReadyOn]
+    AUTH[Auth and roles\nX-User-Id + X-User-Roles]
+    REQ[Time-off workflow\ncreate / approve / reject / cancel]
+    BAL[Balances API\nhydrate + refresh + freshness metadata]
+    ASSIGN[Manager scope rules\nemployeeId + locationId assignment]
+    DB[(SQLite\nrequests, balances,\nassignments, webhook subscriptions)]
+  end
+
+  subgraph H[HCM]
+    HAPI[Authoritative balance APIs\nreal-time read/write + batch snapshot]
+    HWEB[Signed webhook events\nsubscriptionId + timestamp + HMAC + version]
+  end
+
+  E -->|Create own request\nView own balances| AUTH
+  M -->|Review assigned requests\nApprove / reject / cancel| AUTH
+  A -->|Assign managers\nRegister webhooks\nRun sync| AUTH
+
+  AUTH --> REQ
+  AUTH --> BAL
+  AUTH --> ASSIGN
+
+  REQ -->|Read/write authoritative balance| HAPI
+  BAL -->|Get balance / batch reconciliation| HAPI
+  HWEB -->|Apply only if signature valid\nand version is newer| BAL
+
+  REQ -->|Persist request state\nincluding PENDING_SYNC| DB
+  BAL -->|Persist cache, DRIFTED status,\nand freshness metadata| DB
+  ASSIGN -->|Persist manager scope| DB
+
+  DB -->|Serve FE reads| BAL
+  DB -->|Serve FE request screens| REQ
+
+  classDef actor fill:#e0f2fe,stroke:#7dd3fc,color:#0f172a,stroke-width:1px;
+  classDef admin fill:#fef3c7,stroke:#f59e0b,color:#0f172a,stroke-width:1px;
+  classDef ready fill:#ffffff,stroke:#cbd5e1,color:#0f172a,stroke-width:1.2px;
+  classDef store fill:#f8fafc,stroke:#94a3b8,color:#0f172a,stroke-width:1.2px;
+  classDef hcm fill:#ecfeff,stroke:#14b8a6,color:#0f172a,stroke-width:1.2px;
+
+  class E,M actor;
+  class A admin;
+  class AUTH,REQ,BAL,ASSIGN ready;
+  class DB store;
+  class HAPI,HWEB hcm;
